@@ -1,0 +1,107 @@
+'use strict';
+
+// A position's first child is its main continuation. Use the complete move
+// path, since identical placements may have different clocks or repetitions.
+class Study {
+  constructor(root={children:[]}) {
+    this.root=root;
+    this.line=[];
+  }
+
+  // Only add canonical moves and labels returned by the engine.
+  add({moves,labels}) {
+    let node=this.root;
+    const path=[];
+    moves.forEach((move,i)=>{
+      let child=node.children.find(c=>c.move===move);
+      if (!child) {
+        child={move,san:labels[i],children:[]};
+        node.children.push(child);
+      }
+      node=child;
+      path.push(node);
+    });
+    return path;
+  }
+
+  // Preserve the selected continuation when stepping backwards, without
+  // changing the ordering of any siblings.
+  select(path) {
+    this.line=path.slice();
+    let node=path.at(-1) || this.root;
+    while (node.children.length) {
+      node=node.children[0];
+      this.line.push(node);
+    }
+  }
+
+  isVariation(index) {
+    return this.line.slice(0,index).some((node,i)=>
+      (i ? this.line[i-1] : this.root).children[0]!==node);
+  }
+
+  promote(index) {
+    let parent=this.root;
+    for (const node of this.line.slice(0,index)) {
+      const siblings=parent.children;
+      if (siblings[0]!==node) {
+        siblings.splice(siblings.indexOf(node),1);
+        siblings.unshift(node);
+      }
+      parent=node;
+    }
+  }
+
+  static free(move) {
+    return move && move.slice(0,2)===move.slice(2,4);
+  }
+
+  // Each alternative starts at the same ply as the move it replaces.
+  // A free promotion and the following action share a turn.
+  notation(initialPly) {
+    function line(first, alternatives, ply) {
+      const parts=[];
+      let number=true;
+      for (let node=first; node; node=node.children[0]) {
+        if (number) {
+          parts.push(Math.floor(ply/2)+1+(ply%2 ? '...' : '.'));
+        }
+        parts.push(node.san);
+        for (const alt of alternatives) parts.push('('+line(alt,[],ply)+')');
+        if (!Study.free(node.move)) ++ply;
+        number=alternatives.length>0 || (!Study.free(node.move) && ply%2===0);
+        alternatives=node.children.slice(1);
+      }
+      return parts.join(' ');
+    }
+    return line(this.root.children[0],this.root.children.slice(1),initialPly);
+  }
+
+  // Parse movetext into paths, main line first. The board validates every
+  // path against Trapdoor rules before replacing the current study.
+  static paths(text) {
+    const tokens=text.replace(/\[[^\]]*\]|\{[^}]*\}|;[^\n]*|\$\d+|\d+\.(?:\.\.)?/g,' ')
+      .match(/[()]|[^\s()]+/g) || [];
+    let current=[];
+    const paths=[current], stack=[];
+    for (const token of tokens) {
+      if (token==='(') {
+        if (!current.length || stack.at(-1)?.length===current.length+1)
+          throw Error('A variation must follow a move.');
+        stack.push(current);
+        current=current.slice(0,-1);
+        paths.push(current);
+      } else if (token===')') {
+        const outer=stack.pop();
+        if (!outer || current.length<outer.length) throw Error('Check the variation parentheses.');
+        current=outer;
+      } else if (!['1-0','0-1','1/2-1/2','*','...'].includes(token)) {
+        current.push(token);
+      }
+    }
+    if (stack.length) throw Error('Close the variation with a parenthesis.');
+    return paths;
+  }
+}
+
+if (typeof module!=='undefined') module.exports=Study;

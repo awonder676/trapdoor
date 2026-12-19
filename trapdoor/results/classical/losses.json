@@ -1,0 +1,123 @@
+[
+  {
+    "engine": "control-bin",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "a7a5",
+    "best": "a7a5",
+    "last": "info depth 22 seldepth 32 multipv 1 score cp -515 nodes 4000197 nps 2291063 hashfull 534 tbhits 0 time 1746 pv a7a5 a3b5 c7b6 e1e2 e8e7 d1b3 c6a7 g2g3 a7b5 d3b5 f6d5 f3d2 d5c7 b5d3 b6b3 d2b3 e7f6 e3e4 f5e4 d3e4 d6d5 e4d3 d7d6 e2e3 g7g6 f2f4 g6g5 b3d2",
+    "unbounded": "info depth 22 seldepth 32 multipv 1 score cp -515 nodes 4000197 nps 2291063 hashfull 534 tbhits 0 time 1746 pv a7a5 a3b5 c7b6 e1e2 e8e7 d1b3 c6a7 g2g3 a7b5 d3b5 f6d5 f3d2 d5c7 b5d3 b6b3 d2b3 e7f6 e3e4 f5e4 d3e4 d6d5 e4d3 d7d6 e2e3 g7g6 f2f4 g6g5 b3d2",
+    "followup": null,
+    "drop": "********/*p1pk1p*/*q1ppn1*/*n3p1*/*2P3*/*QPBPNP*/*P2KP1*/******** w - - 0 13"
+  },
+  {
+    "engine": "control-bin",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "h8f8",
+    "best": "h8f8",
+    "last": "info depth 23 seldepth 34 multipv 1 score cp -208 nodes 4000104 nps 2211223 hashfull 584 tbhits 0 time 1809 pv h8f8 a3b5",
+    "unbounded": "info depth 23 seldepth 34 multipv 1 score cp -208 nodes 4000104 nps 2211223 hashfull 584 tbhits 0 time 1809 pv h8f8 a3b5",
+    "followup": "info depth 23 seldepth 33 multipv 1 score cp -176 nodes 3596775 nps 2124497 hashfull 623 tbhits 0 time 1693 pv c7b6 d1b3 e8e7 e1e2 a7a6 g2g4 a6b5 g4f5 b5b4 f5e6 d7e6 f3g5 d6d5 g5f3 b6c7 c3b4 c7d6 b4b5 c6b4 f3e5 b4d3 e5d3 f6d7 b3c3 e7f7 d3e5 d7e5 d4e5",
+    "drop": "********/*p1pk1p*/*qnppn1*/*p3p1*/*2P2P*/*QPBPN1*/*P2KP1*/******** w - - 0 13"
+  },
+  {
+    "engine": "control-bin",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "e8e7",
+    "best": "e8e7",
+    "last": "info depth 21 seldepth 26 multipv 1 score cp -23 nodes 4000889 nps 2254021 hashfull 525 tbhits 0 time 1775 pv e8e7 d1c2 b7b6 a3b5 c8a6 e1e2 a6b5 d3b5 f6e4 c3c4 e7f6 f3d2 d6d5 d2e4 f5e4 c2c3 c7d6 c4c5 d6c7 b2b4 c7b7 b5c6 b7c6",
+    "unbounded": "info depth 21 seldepth 26 multipv 1 score cp -23 nodes 4000889 nps 2254021 hashfull 525 tbhits 0 time 1775 pv e8e7 d1c2 b7b6 a3b5 c8a6 e1e2 a6b5 d3b5 f6e4 c3c4 e7f6 f3d2 d6d5 d2e4 f5e4 c2c3 c7d6 c4c5 d6c7 b2b4 c7b7 b5c6 b7c6",
+    "followup": null,
+    "drop": "********/*1qpk1p*/*pnpp2*/*B3p1*/*2Pn2*/*1P1PN1*/*PQ1KPP*/******** w - - 0 13"
+  },
+  {
+    "engine": "control-bin",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "",
+    "best": "e8e7",
+    "last": "info depth 16 seldepth 23 multipv 1 score cp -30 nodes 4003517 nps 2333051 hashfull 410 tbhits 0 time 1716 pv e8e7 d1c2 b7b6 e1e2 c8a6 a3b5 a6b5 d3b5 f6e4 g2g4 g7g6 g4f5 g6f5 c3c4 e7f6 f3d2 d6d5 d2e4 f5e4",
+    "unbounded": "info depth 16 seldepth 23 multipv 1 score cp -30 nodes 4003517 nps 2333051 hashfull 410 tbhits 0 time 1716 pv e8e7 d1c2 b7b6 e1e2 c8a6 a3b5 a6b5 d3b5 f6e4 g2g4 g7g6 g4f5 g6f5 c3c4 e7f6 f3d2 d6d5 d2e4 f5e4",
+    "followup": null,
+    "drop": "********/*1qpk1p*/*pnpp2*/*B3p1*/*2Pn2*/*1P1PN1*/*PQ1KPP*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "a7a5",
+    "best": "a7a5",
+    "last": "info depth 24 seldepth 36 multipv 1 score cp -553 nodes 4000931 nps 2186301 hashfull 631 tbhits 0 time 1830 pv a7a5 a3b5 c7b6 d1b3 e8e7 e1d2 h8f8 f3g5 f8f7 g5f7 c6d4 c3d4 e7f7 d3f5 f7e7 f5d3 d6d5 f2f3 d7d6 b3b4 g7g5 g2g4 f6d7 d2e2 d7f6 e2f2 f6d7",
+    "unbounded": "info depth 24 seldepth 36 multipv 1 score cp -553 nodes 4000931 nps 2186301 hashfull 631 tbhits 0 time 1830 pv a7a5 a3b5 c7b6 d1b3 e8e7 e1d2 h8f8 f3g5 f8f7 g5f7 c6d4 c3d4 e7f7 d3f5 f7e7 f5d3 d6d5 f2f3 d7d6 b3b4 g7g5 g2g4 f6d7 d2e2 d7f6 e2f2 f6d7",
+    "followup": null,
+    "drop": "********/*p1pkrp*/*qnppn1*/*N3pN*/*2P3*/*QPBP2*/*P1K1PP*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "h8f8",
+    "best": "h8f8",
+    "last": "info depth 26 seldepth 35 multipv 1 score cp -186 nodes 4000240 nps 2147203 hashfull 633 tbhits 0 time 1863 pv h8f8 a3b5 e8e7 e1e2 c7b6 d1b3 a7a6 g2g4 a6b5 g4f5 b5b4 c3c4 d6d5 c4c5 b6c7 f5e6 d7e6 d3b5 f6d7 b5c6 b7c6 b3b4 e7f6 b4c3 g7g5 e3e4 d5e4 d4d5 e6e5 c3e3 c6d5 e3g5 f6e6 g5g6 d7f6",
+    "unbounded": "info depth 26 seldepth 35 multipv 1 score cp -186 nodes 4000240 nps 2147203 hashfull 633 tbhits 0 time 1863 pv h8f8 a3b5 e8e7 e1e2 c7b6 d1b3 a7a6 g2g4 a6b5 g4f5 b5b4 c3c4 d6d5 c4c5 b6c7 f5e6 d7e6 d3b5 f6d7 b5c6 b7c6 b3b4 e7f6 b4c3 g7g5 e3e4 d5e4 d4d5 e6e5 c3e3 c6d5 e3g5 f6e6 g5g6 d7f6",
+    "followup": null,
+    "drop": "********/*p1pk1p*/*qnppn1*/*p3p1*/*2P2P*/*QPBPN1*/*P2KP1*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "e8e7",
+    "best": "e8e7",
+    "last": "info depth 21 seldepth 42 multipv 1 score cp -85 nodes 4000788 nps 2195822 hashfull 529 tbhits 0 time 1822 pv e8e7 a3b5",
+    "unbounded": "info depth 21 seldepth 42 multipv 1 score cp -85 nodes 4000788 nps 2195822 hashfull 529 tbhits 0 time 1822 pv e8e7 a3b5",
+    "followup": "info depth 21 seldepth 31 multipv 1 score cp -30 nodes 3039341 nps 2269858 hashfull 474 tbhits 0 time 1339 pv c7b6 e1e2 a7a6 d1b3 a6b5 b3b5 b6b5 d3b5 f6e4 f3d2 d6d5 d2e4 f5e4 f2f3 e7d6 b5c6 d7c6 f3e4 d5e4 c3c4 e6e5 b2b4 b7b5 c4c5 d6d5 d4e5 d5e5 e2d2 e5f6",
+    "drop": "********/*p1pk1p*/*1nppn1*/*q3p1*/*2P3*/*1PBPN1*/*P2KPP*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 28,
+    "history": "d2d4 f7f5 c1f4 e7e6 g1f3 f8d6 f4d6 c7d6 e2e3 g8f6 f1d3 b8c6 c2c3 d8c7 b1a3",
+    "restriction": "",
+    "best": "e8e7",
+    "last": "info depth 15 seldepth 16 multipv 1 score cp -10 upperbound nodes 4000561 nps 2217605 hashfull 489 tbhits 0 time 1804 pv e8e7 e1d2",
+    "unbounded": "info depth 14 seldepth 19 multipv 1 score cp 0 nodes 3832360 nps 2217800 hashfull 472 tbhits 0 time 1728 pv e8e7 e1e2 b7b5 a3b5 a8b8 b5c7 c6d4 e3d4 b8b2 f3d2",
+    "followup": null,
+    "drop": "********/*1Npk1p*/*2ppn1*/*4p1*/*2P3*/*1PB1N1*/*r2KPP*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 39,
+    "history": "g2g3 d7d5 g1f3 c7c5 d2d4 c5d4 f3d4 e7e5 c1e3 e5d4 b1c3 d4e3 d1d4 b8c6",
+    "restriction": "",
+    "best": "d4e3",
+    "last": "info depth 21 seldepth 31 multipv 1 score cp -287 nodes 4000891 nps 2332881 hashfull 590 tbhits 0 time 1715 pv d4e3",
+    "unbounded": "info depth 21 seldepth 31 multipv 1 score cp -287 nodes 4000891 nps 2332881 hashfull 590 tbhits 0 time 1715 pv d4e3",
+    "followup": "info depth 20 seldepth 31 multipv 1 score cp 307 nodes 4000673 nps 2354722 hashfull 645 tbhits 0 time 1699 pv c8e6 e1d2 d8d6 f1h3 d5d4 e3e6 f7e6 c3b5 e8e7 b5d6 e7d6 d2d3 d6c5 c2c3 c6e5 d3e4 d4c3 b2c3 e5d7 e4d3 c5d5 e2e4 d5c5 f2f4 e6e5 d3e3 c5d6 e3f3 d7c5 f4e5 d6e5",
+    "drop": "********/*p2k1p*/*1nqp2*/*N5*/*2p3*/*5P*/*PPKPP1*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 48,
+    "history": "e2e4 c7c5 g1f3 d7d6 f1c4 b8c6 b1c3 c8e6 c4e6 f7e6 d2d4 c5d4 f3d4",
+    "restriction": "",
+    "best": "d8d7",
+    "last": "info depth 17 seldepth 24 multipv 1 score cp -327 upperbound nodes 4000650 nps 2095678 hashfull 604 tbhits 0 time 1909 pv d8d7 e1e2",
+    "unbounded": "info depth 16 seldepth 21 multipv 1 score cp -319 nodes 3677644 nps 2091947 hashfull 561 tbhits 0 time 1758 pv d8d7 e1e2 e8f7 c1e3 a8c8 d4f3 c8c7 d1d3 c6b4 f3g5 f7g6 d3d2 e6e5 e2f3 d6d5 e4d5 d7f5 f3g3 b4c2",
+    "followup": null,
+    "drop": "********/*prqp1p*/*2pp1k*/*5N*/*n2P2*/*1NQB2*/*PP1KPP*/******** w - - 0 13"
+  },
+  {
+    "engine": "final",
+    "game": 52,
+    "history": "d2d4 g8f6 c2c4 g7g6 g1f3 d7d5 c4d5 d8d5 b1c3 d5c6 e2e4 c6b6 c3a4",
+    "restriction": "",
+    "best": "b6c6",
+    "last": "info depth 15 seldepth 21 multipv 1 score cp -373 upperbound nodes 4000279 nps 2458684 hashfull 398 tbhits 0 time 1627 pv b6c6 d1d3",
+    "unbounded": "info depth 14 seldepth 15 multipv 1 score cp -365 nodes 3278414 nps 2448404 hashfull 331 tbhits 0 time 1339 pv b6c6 d1d3 c8g4 c1g5 g4f3 e1d2 f6e4 d3e4 e8d7 a4b6 c6b6 e4e7 d7c6 e7f6 c6b5",
+    "followup": null,
+    "drop": "********/*ppkpp1*/*q4p*/*5B*/*2PQ2*/*4b1*/*P1K1PP*/******** w - - 0 13"
+  }
+]

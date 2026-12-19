@@ -1,0 +1,313 @@
+"""Loopback-only board. Run python3 trapdoor/serve.py --open from the checkout."""
+import argparse
+from contextlib import contextmanager, nullcontext
+import errno
+from functools import lru_cache
+import hashlib
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import select
+import socket
+from threading import BoundedSemaphore, Event, Lock, Thread
+import time
+import webbrowser
+
+import chess
+
+from engine import BINARY, Engine, MOVE, pinned_engine
+
+WEB = Path(__file__).with_name("web")
+FILES = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
+         "/board.js": ("board.js", "text/javascript"), "/study.js": ("study.js", "text/javascript"),
+         "/pieces.svg": ("pieces.svg", "image/svg+xml")}
+THREADS = min(os.cpu_count() or 1, 4)
+SEARCH_SLOTS = BoundedSemaphore(2)
+RULES_LOCK = Lock()
+
+
+def validate(fen):
+    if not fen:
+        return None
+    parts = fen.split()
+    if len(parts) != 6 or len(fen) > 150:
+        raise ValueError("Use all six FEN fields, including the fullmove number.")
+    placement, turn, rights, ep, half, full = parts
+    if (not re.fullmatch(r"[prnbqkPRNBQK1-8*/]+", placement)
+            or not re.fullmatch(r"-|K?Q?k?q?", rights)
+            or not re.fullmatch(r"[0-9]{1,3}", half)
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", full)):
+        raise ValueError("Invalid FEN fields.")
+    after = int(full) >= 13
+    if "*" in placement:
+        ranks = placement.split("/")
+        if (not after or len(ranks) != 8 or ranks[0] != "********" or ranks[-1] != "********"
+                or any(not re.fullmatch(r"\*[^*]+\*", row) for row in ranks[1:-1])):
+            raise ValueError("Only the outer ring disappears, starting on move 13.")
+        placement = re.sub(r"[1-8]+", lambda m: str(sum(map(int, m[0]))), placement.replace("*", "1"))
+    try:
+        board = chess.Board(" ".join([placement, turn, rights, ep, half, full]))
+    except ValueError:
+        raise ValueError("Check the eight ranks, turn, castling and en passant fields.") from None
+    rim = chess.BB_FILE_A | chess.BB_FILE_H | chess.BB_RANK_1 | chess.BB_RANK_8
+    if after and board.occupied & rim:
+        raise ValueError("After Black’s 12th move, all pieces must be on b2–g7.")
+    status = board.status()
+    if after:
+        # A terminal position exported by the engine may have lost both kings.
+        status &= ~(chess.STATUS_NO_WHITE_KING | chess.STATUS_NO_BLACK_KING | chess.STATUS_EMPTY)
+        # Between a free choice and the normal move the newly promoted
+        # piece may attack the opposing king. Keep other FEN checks intact.
+        if status & chess.STATUS_OPPOSITE_CHECK:
+            attackers = board.attackers_mask(board.turn, board.king(not board.turn))
+            rank = chess.BB_RANK_7 if board.turn else chess.BB_RANK_2
+            if attackers and not attackers & ~(rank & (board.queens | board.rooks |
+                                                        board.bishops | board.knights)):
+                status &= ~chess.STATUS_OPPOSITE_CHECK
+    if status:
+        raise ValueError("Illegal chess position. Check the kings, turn and special rights.")
+    return board.fen(en_passant="fen")
+
+
+def variation(state, moves, lookup):
+    labels = []
+    for i, move in enumerate(moves):
+        if state["result"] != "*" or move not in state["legal"]:
+            break
+        labels.append(state["legal"][move])
+        if i + 1 < len(moves):
+            state = lookup(state["fen"], (move,))
+    return labels
+
+
+def replay(data, lookup):
+    fen, moves = data.get("fen", ""), data.get("moves", [])
+    if not isinstance(fen, str) or not isinstance(moves, list) or len(moves) > 600:
+        raise ValueError("Use a FEN and up to 600 half-moves.")
+    fen = validate(fen)
+    played, labels = [], []
+    state = lookup(fen, ())
+    for index, token in enumerate(moves):
+        if not isinstance(token, str) or len(token) > 16:
+            raise ValueError("Invalid move.")
+        move = token
+        if not MOVE.fullmatch(token):
+            norm = token.replace("0", "O").rstrip("+#!?")
+            move = next((m for m, san in state["legal"].items() if san.rstrip("+#") == norm), None)
+        if move not in state["legal"] or state["result"] != "*":
+            raise ValueError(f"Illegal move at ply {index+1} ({token}).")
+        labels.append(state["legal"][move])
+        played.append(move)
+        state = lookup(fen, tuple(played))
+    return dict(state, start=fen or "", moves=played, labels=labels)
+
+
+def analyze(engine, state, seconds, count, lookup, emit):
+    """Send complete PV sets, always scoring from White's point of view."""
+    if state["result"] != "*":
+        raise ValueError("This game is over.")
+    sign = 1 if state["fen"].split()[1] == "w" else -1
+    engine.position(state["start"], state["moves"])
+    count = min(count, len(state["legal"]))
+    lines = {}
+    last = 0
+    stats = {}
+
+    def publish(best=None):
+        nonlocal last
+        last = time.monotonic()
+        ordered = sorted(lines.values(), key=lambda row: row["rank"])
+        if best and (not ordered or ordered[0]["moves"][0] != best):
+            ordered = [r for r in ordered if r["moves"][0] == best] + [
+                r for r in ordered if r["moves"][0] != best]
+        rendered = [dict(row, san=variation(state, row["moves"], lookup)) for row in ordered]
+        emit(dict(stats, lines=rendered, best=best))
+
+    def update(line):
+        if not line.startswith("info depth ") or " pv " not in line or " score " not in line:
+            return
+        words = line.split()
+        index = words.index("score")
+        rank = int(words[words.index("multipv") + 1])
+        moves = words[words.index("pv") + 1:][:12]
+        if not moves or moves[0] not in state["legal"]:
+            return
+        stats.update({k: int(words[words.index(k)+1]) for k in ["depth", "nodes", "nps", "time"]})
+        lines[rank] = dict(rank=rank, kind=words[index+1], value=int(words[index+2])*sign, moves=moves)
+        if rank == count and time.monotonic() - last > 0.16:
+            publish()
+
+    limit = "infinite" if seconds == "infinite" else f"movetime {seconds * 1000}"
+    best = engine.search(limit, count, update)
+    if best not in state["legal"]:
+        raise RuntimeError("Search did not return a legal move.")
+    publish(best)
+
+
+@contextmanager
+def stop_on_disconnect(connection, engine):
+    """A solved position can stay silent until stopped, with no writes to detect a closed tab."""
+    finished = Event()
+
+    def watch():
+        while not finished.wait(0.2):
+            try:
+                if not select.select([connection], [], [], 0)[0] or connection.recv(1, socket.MSG_PEEK):
+                    continue
+            except OSError:
+                pass
+            # Only this request owns the search process. Quit also works if the
+            # browser disconnected just before the engine received 'go'.
+            try:
+                engine.send("quit")
+            except (OSError, ValueError):
+                pass
+            return
+
+    thread = Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        thread.join()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def headers_for(self, mime, size=None):
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        if size is not None:
+            self.send_header("Content-Length", str(size))
+        self.end_headers()
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.headers_for("text/plain", 8)
+            return self.wfile.write(b"trapdoor")
+        if self.path not in FILES:
+            return self.send_error(404)
+        name, mime = FILES[self.path]
+        raw = (WEB / name).read_bytes()
+        self.headers_for(mime, len(raw))
+        self.wfile.write(raw)
+
+    def emit(self, obj):
+        self.wfile.write((json.dumps(obj) + "\n").encode())
+        self.wfile.flush()
+
+    def do_POST(self):
+        host = self.headers.get("Host")
+        if (self.path not in ("/position", "/analyse")
+                or host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
+                or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
+                or self.headers.get_content_type() != "application/json"):
+            return self.send_error(403)
+        self.headers_for("application/x-ndjson")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16384:
+                raise ValueError("Invalid request length.")
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError("Expected a position.")
+            state = replay(data, self.server.lookup)
+            if self.path == "/position":
+                if self.server.champion:
+                    state["champion"] = self.server.champion
+                return self.emit(state)
+            seconds, count = data.get("seconds"), data.get("lines")
+            timed = type(seconds) is int and seconds in (1, 3, 10, 30, 60)
+            infinite = seconds == "infinite" and data.get("mode") == "study"
+            if not (timed or infinite) or type(count) is not int or count not in (1, 3):
+                raise ValueError("Unsupported search settings.")
+            with SEARCH_SLOTS, Engine(self.server.binary, threads=THREADS, hash_mb=128,
+                                      weights=self.server.weights) as engine:
+                with stop_on_disconnect(self.connection, engine) if infinite else nullcontext():
+                    analyze(engine, state, seconds, count, self.server.lookup, self.emit)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The browser changed position. Engine.__exit__ stops its search.
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.emit(dict(error=str(exc)))
+
+
+def champion(directory, state=None):
+    if state is None:
+        state = json.loads((directory / "state.json").read_text())
+    binary = pinned_engine(directory, state)
+    if not state["champion_step"]:
+        raise ValueError("No challenger has passed both matches and the rules check yet.")
+    if hashlib.sha256(binary.read_bytes()).hexdigest() != state["binary"]:
+        raise ValueError("The training binary has changed.")
+    return binary, state["champion"]
+
+
+@contextmanager
+def board_session(server, binary, weights=None, identity=None):
+    """Keep the board and its cached rules process together for both launchers."""
+    server.binary, server.weights = binary, weights
+    server.champion = identity
+    with server, Engine(binary, hash_mb=8, weights=weights) as rules:
+        @lru_cache(maxsize=3072)
+        def lookup(fen, moves):
+            with RULES_LOCK:
+                return rules.state(fen, moves)
+
+        server.lookup = lookup
+        yield f"http://127.0.0.1:{server.server_port}/"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true")
+    parser.add_argument("--champion", action="store_true", help="Use the last promoted training weights")
+    parser.add_argument("--training-dir", type=Path, default=Path(__file__).with_name("training"),
+                        help="Checkpoint directory for --champion, including archived runs")
+    args = parser.parse_args()
+    binary, weights = BINARY, None
+    identity = None
+    if args.champion:
+        try:
+            state = json.loads((args.training_dir / "state.json").read_text())
+            binary, weights = champion(args.training_dir, state)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        identity = dict(edition=state.get("edition"), step=state["champion_step"], sha256=state["binary"])
+        print("Using promoted weights", weights)
+    if not binary.exists():
+        parser.error("Build src/stockfish first. See trapdoor/README.md.")
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        if args.champion and exc.errno == errno.EADDRINUSE:
+            parser.error("Port in use. Stop the old server or choose another --port.")
+        if exc.errno != errno.EADDRINUSE or not args.open:
+            raise
+        # A second double-click should reopen the running board.
+        connection = HTTPConnection("127.0.0.1", args.port, timeout=2)
+        try:
+            connection.request("GET", "/health")
+            if connection.getresponse().read(9) != b"trapdoor":
+                parser.error("Port in use by another app. Try --port 8766.")
+        finally:
+            connection.close()
+        webbrowser.open(f"http://127.0.0.1:{args.port}/")
+        return
+    with board_session(server, binary, weights, identity) as url:
+        print("Trapdoor Chess", url, flush=True)
+        if args.open:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+  <!-- Original two-tone pieces. The face and engraving colours follow the board. -->
+  <defs>
+    <g id="foot">
+      <path d="M20 58h40l6 7v6H14v-6z"/>
+      <path d="M17 65h46" stroke="var(--cut)" stroke-width="2.4"/>
+    </g>
+    <path id="stem" d="M30 37c0 10-3 16-10 21v2h40v-2c-7-5-10-11-10-21z"/>
+    <g id="band">
+      <path d="M24 33q16-3 32 0l-2 7H26z"/>
+      <path d="M28 35h24" stroke="var(--cut)" stroke-width="2"/>
+    </g>
+  </defs>
+  <symbol id="p" viewBox="0 0 80 80">
+    <path d="M30 38a12 12 0 1 1 20 0l3 5-6 2q-1 9 10 16l4 6v4H19v-4l4-6q11-7 10-16l-6-2z"/>
+    <path stroke="var(--cut)" stroke-width="2.6" d="M24 64h32M32 43h16"/>
+  </symbol>
+  <symbol id="r" viewBox="0 0 80 80">
+    <path d="M17 14h10v8h8v-8h10v8h8v-8h10v16l-9 7v16l6 6H20l6-6V37l-9-7z"/>
+    <path d="M20 29h40M27 37h26M28 52h24" stroke="var(--cut)" stroke-width="2.7"/>
+    <use href="#foot"/>
+  </symbol>
+  <symbol id="b" viewBox="0 0 80 80">
+    <use href="#stem"/>
+    <path d="M40 14C28 23 19 31 27 41q13 7 26 0c8-10-1-18-13-27Z"/>
+    <circle cx="40" cy="11" r="4.3"/>
+    <path d="m49 23-10 12M29 42h22" fill="none" stroke="var(--cut)" stroke-width="3.4"/>
+    <path d="M25 41q15-3 30 0l-2 6H27Z"/>
+    <use href="#foot"/>
+  </symbol>
+  <symbol id="n" viewBox="0 0 80 80">
+    <path d="M20 60c1-7 5-12 13-16l5-10-9 4-9 8-8-4 1-7 12-15 1-11 10 6 7-6 2 8q20 7 17 43z"/>
+    <path d="M42 24q14 8 13 30M39 33c1 13-8 13-12 19" fill="none" stroke="var(--cut)" stroke-width="3"/>
+    <path d="m24 29 8-5-3 6z" stroke="none" fill="var(--cut)"/>
+    <circle cx="18" cy="38" r="1.9" fill="var(--cut)" stroke="none"/>
+    <use href="#foot"/>
+  </symbol>
+  <symbol id="q" viewBox="0 0 80 80">
+    <use href="#stem"/>
+    <path d="M23 41 11 20l16 12-2-18 10 16 5-19 5 19 10-16-2 18 16-12-12 21z"/>
+    <circle cx="11" cy="20" r="3.4"/><circle cx="25" cy="14" r="3.4"/><circle cx="40" cy="10" r="3.4"/><circle cx="55" cy="14" r="3.4"/><circle cx="69" cy="20" r="3.4"/>
+    <path d="M23 38q17-4 34 0l-2 7H25z"/>
+    <path d="M28 41q12-2 24 0" fill="none" stroke="var(--cut)" stroke-width="2.3"/>
+    <use href="#foot"/>
+  </symbol>
+  <symbol id="k" viewBox="0 0 80 80">
+    <use href="#stem"/>
+    <path d="M37 6h6v6h7v6h-7v7h-6v-7h-7v-6h7z"/>
+    <path d="M24 44C3 23 19 14 34 24l6 6 6-6C61 14 77 23 56 44Z"/>
+    <path d="M40 29v10M28 29q5 3 6 8m18-8q-5 3-6 8" stroke="var(--cut)" fill="none" stroke-width="2.7"/>
+    <path d="M23 40q17-5 34 0l-2 7H25z"/>
+    <path d="M28 43q12-3 24 0" stroke="var(--cut)" fill="none" stroke-width="2.5"/>
+    <use href="#foot"/>
+  </symbol>
+</svg>

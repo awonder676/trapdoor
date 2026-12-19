@@ -1,0 +1,42 @@
+{
+  "suite": "deep",
+  "threads": 1,
+  "hash_mb": 32,
+  "jobs": 8,
+  "ms": null,
+  "nodes": 250000,
+  "control_nodes": null,
+  "arch": "arm64",
+  "chess": "1.11.2",
+  "summary": {
+    "pairs": 64,
+    "score": 0.69140625,
+    "approx95_half_width": 0.05428375266091493,
+    "reasons": {
+      "checkmate": 103,
+      "drop": 4,
+      "repetition": 5,
+      "material": 12,
+      "fifty": 3,
+      "stalemate": 1
+    },
+    "white": {
+      "W": 44,
+      "L": 10,
+      "D": 10
+    },
+    "black": {
+      "L": 19,
+      "W": 34,
+      "D": 11
+    }
+  },
+  "candidate": {
+    "name": "final",
+    "sha256": "ba83f40453d59ff97814e79e930094b5e0feb6527c36a0b85f8778a445185615"
+  },
+  "control": {
+    "name": "control-bin",
+    "sha256": "4aa99b39a633efdd7926cd969050193a89d2bff3218bad4664446719698cc187"
+  }
+}

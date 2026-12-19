@@ -1,0 +1,50 @@
+name: B95 desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/b95-desktop]
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'desktop/**'
+      - 'src/**'
+      - 'tests/trapdoor.py'
+      - 'trapdoor/desktop.py'
+      - 'trapdoor/engine.py'
+      - 'trapdoor/serve.py'
+      - 'trapdoor/web/**'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Test study navigation and notation
+        run: node --test desktop/test_study.js
+      - name: Install packaging dependencies
+        run: python -m pip install -r desktop/requirements.txt
+      - name: Compile and test both engines, then freeze the launcher
+        shell: bash
+        run: |
+          g++ --version
+          make --version
+          bash desktop/windows.sh
+      - name: Install test tools outside the bundle
+        run: python -m pip install -r desktop/test-requirements.txt
+      - name: Exercise the actual ZIP and quit during analysis
+        run: python desktop/test_package.py apps/Trapdoor-Chess-B95-1.2.0-Windows-x64.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: b95-windows-tested
+          path: apps/Trapdoor-Chess-B95-1.2.0-Windows-x64.zip*
+          if-no-files-found: error
+          retention-days: 3

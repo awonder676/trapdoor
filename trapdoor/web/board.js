@@ -1,0 +1,496 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const icon = name => '<svg aria-hidden="true"><use href="#' + name + '"/></svg>';
+const glyph = p => '<svg aria-hidden="true" class="piece ' + (p === p.toLowerCase() ? 'black' : 'white')
+  + '" viewBox="0 0 80 80"><use href="/pieces.svg#' + p.toLowerCase() + '"/></svg>';
+const names = {k:'king', q:'queen', r:'rook', b:'bishop', n:'knight', p:'pawn'};
+const demo = 'd2d4 d7d5 b1c3 b8c6 c1f4 e7e5 f4e5 c8g4 g1f3 f8b4 e2e3 d8e7 f1b5 g8f6 d1d3 f6e4 e1e2 b4c3 b5c6 b7c6 h2h3 e8d7 h3g4 c3b4 d3b3 f7f6'.split(' ');
+const files = 'abcdefgh';
+const storage = 'trapdoor-study-v1';
+let state, study=new Study(), selected, pieces={}, flipped=false, drag, paused=false;
+let currentRequest, searchRequest, best, lineCount=3, toastTimer, busy=false;
+let lastSeconds='3';
+const turn = () => state.fen.split(' ')[1];
+const ply = fen => (Number(fen.split(' ')[5]) - 1) * 2 + (fen.split(' ')[1] === 'b');
+const freeChoice = Study.free;
+const pendingSquare = () => {
+  const first=Object.keys(state.legal)[0];
+  return freeChoice(first) ? first.slice(0,2) : null;
+};
+const cursor = () => state.moves.length;
+const watching = () => $('mode').value === 'watch';
+const studying = () => $('mode').value === 'study' || cursor() < study.line.length;
+const engineTurn = () => !studying() && (watching() || $('mode').value !== turn());
+
+function toast(text) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = text;
+  toastTimer = setTimeout(() => $('toast').textContent='', 2900);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied to clipboard'); }
+  catch { window.prompt('Copy this text', text); }
+}
+function post(path, data, signal) {
+  return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal})
+    .then(r => {if (!r.ok) throw Error('Cannot reach the local engine'); return r;});
+}
+
+function saveStudy() {
+  const saved={fen:state.start,root:study.root,moves:study.line.map(n=>n.move),index:cursor()};
+  try { localStorage.setItem(storage,JSON.stringify(saved)); }
+  catch { toast('Could not save this study. Copy the moves to keep it.'); }
+}
+async function loadGame(fen, moves, {index=moves.length, practice=false, action='replace',
+                                    alternatives=[], root}={}) {
+  currentRequest?.abort();
+  const controller = currentRequest = new AbortController();
+  busy=true;
+  try {
+    const read = async list => {
+      const data = await (await post('/position',{fen,moves:list},controller.signal)).json();
+      if (data.error) throw Error(data.error);
+      return data;
+    };
+    const full = await read(moves);
+    const next = index < full.moves.length ? await read(full.moves.slice(0,index)) : full;
+    // Imports are transactional. A bad sideline must leave the old tree intact.
+    const candidate = action==='replace' ? new Study(root) : study;
+    if (controller.signal.aborted) return;
+    if (action!=='navigate') {
+      const path=candidate.add(full);
+      for (const alt of alternatives) candidate.add(await read(alt));
+      if (controller.signal.aborted) return;
+      candidate.select(path);
+    }
+    searchRequest?.abort();
+    study=candidate;
+    state=next;
+    if (practice) {
+      $('mode').value='study';
+      flipped=turn()==='b';
+      paused=true;
+    }
+    const champion=state.champion;
+    $('engineName').textContent=champion?'Champion · '+(champion.edition||champion.step):'Fairy-Stockfish';
+    $('engineName').title=champion?'Fairy-Stockfish · Weights '+champion.step+' · '+champion.sha256:'';
+    $('import').close();
+    selected=null;
+    best=null;
+    saveStudy();
+    render();
+    analyse();
+    return true;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if ($('import').open) $('issue').textContent=error.message;
+    else toast(error.message);
+    return false;
+  } finally {
+    if (!controller.signal.aborted) busy=false;
+  }
+}
+
+function go(index) {
+  if (!state || index<0 || index>study.line.length || index===cursor()) return;
+  loadGame(state.start,study.line.slice(0,index).map(n=>n.move),{action:'navigate'});
+}
+function play(move) {
+  if (!busy && state && state.legal[move] && state.result==='*')
+    loadGame(state.start,[...state.moves,move],{action:'extend'});
+}
+function coordinates(name) {
+  const x = files.indexOf(name[0]), y=8-Number(name[1]);
+  return flipped ? [7-x,7-y] : [x,y];
+}
+function drawArrow(move) {
+  const path=$('hint').firstElementChild;
+  path.setAttribute('d','');
+  if (!move || freeChoice(move) || selected || !studying()) return;
+  const [x,y]=coordinates(move), [a,b]=coordinates(move.slice(2));
+  const length=100*Math.hypot(a-x,b-y)-15;
+  const angle=Math.atan2(b-y,a-x)*180/Math.PI;
+  path.setAttribute('transform','translate('+(x*100+50)+' '+(y*100+50)+') rotate('+angle+')');
+  path.setAttribute('d','M22 -8 H'+(length-31)+' v-13 l32 21 -32 21 v-13 H22 Z');
+}
+function markSelection() {
+  const targets = selected ? Object.keys(state.legal).filter(m => m.startsWith(selected)).map(m=>m.slice(2,4)) : [];
+  for (const cell of $('board').children) {
+    const square=cell.dataset.square;
+    cell.classList.toggle('selected',square===selected);
+    cell.classList.toggle('target',targets.includes(square) && !pieces[square]);
+    cell.classList.toggle('capture',targets.includes(square) && Boolean(pieces[square]));
+  }
+  drawArrow(best);
+}
+function drawBoard() {
+  const order = [...files], ranks=[8,7,6,5,4,3,2,1];
+  if (flipped) {order.reverse(); ranks.reverse();}
+  $('files').innerHTML=order.map(f=>'<span>'+f+'</span>').join('');
+  $('ranks').innerHTML=ranks.map(r=>'<span>'+r+'</span>').join('');
+  $('meter').classList.toggle('flipped',flipped);
+  $('board').classList.toggle('dropped',!state.left);
+  const cells=[], last=state.moves.at(-1) || '';
+  for (const rank of ranks) for (const file of order) {
+    const sq=file+rank, p=pieces[sq], cell=document.createElement('button');
+    const gone=p==='*', dark=(files.indexOf(file)+rank)%2===1;
+    const rim=rank===1||rank===8||file==='a'||file==='h';
+    const checked=state.check && p===(turn()==='w'?'K':'k');
+    cell.className=['square',dark?'dark':'',gone?'gone':rim?'rim':'',last.includes(sq)?'last':'',checked?'check':''].join(' ');
+    cell.dataset.square=sq;
+    cell.disabled=gone;
+    let description=sq;
+    if (p && !gone) {
+      cell.innerHTML=glyph(p);
+      description+=' '+(p===p.toUpperCase()?'White ':'Black ')+names[p.toLowerCase()];
+    }
+    cell.setAttribute('aria-label',description);
+    cells.push(cell);
+  }
+  $('board').replaceChildren(...cells);
+  markSelection();
+}
+function choose(square) {
+  if (!state || busy || engineTurn() || state.result!=='*') return;
+  const from=pendingSquare() || selected;
+  const choices = Object.keys(state.legal).filter(m=>m.startsWith(from+square));
+  if (choices.length>1) {
+    const options=$('promote').querySelector('div');
+    options.replaceChildren();
+    for (const move of choices) {
+      const b=document.createElement('button'), piece=move.at(-1);
+      b.innerHTML=glyph(turn()==='w'?piece.toUpperCase():piece);
+      b.setAttribute('aria-label',names[piece]);
+      b.onclick=()=>{$('promote').close(); play(move);};
+      options.append(b);
+    }
+    $('promote').showModal();
+  } else if (choices.length) play(choices[0]);
+  else {
+    selected=selected!==square && Object.keys(state.legal).some(m=>m.startsWith(square)) ? square : null;
+    markSelection();
+  }
+}
+$('board').addEventListener('click',e=>{
+  if (e.detail===0 && e.target.dataset.square) choose(e.target.dataset.square);
+});
+$('board').addEventListener('pointerdown',e=>{
+  if (!e.isPrimary || e.button!==0 || !state || busy || engineTurn() || state.result!=='*') return;
+  const cell=e.target.closest('button');
+  if (!cell || cell.disabled) return;
+  drag={cell,sq:cell.dataset.square,x:e.clientX,y:e.clientY,id:e.pointerId};
+  cell.setPointerCapture(e.pointerId);
+});
+$('board').addEventListener('pointermove',e=>{
+  if (!drag || drag.id!==e.pointerId) return;
+  if (!drag.ghost && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>6
+      && Object.keys(state.legal).some(m=>m.startsWith(drag.sq))) {
+    selected=drag.sq;
+    markSelection();
+    drag.ghost=drag.cell.firstElementChild.cloneNode(true);
+    drag.cell.classList.add('dragging');
+    drag.ghost.id='ghost';
+    drag.ghost.style.width=drag.ghost.style.height=drag.cell.clientWidth+'px';
+    document.body.append(drag.ghost);
+  }
+  if (drag.ghost) Object.assign(drag.ghost.style,{left:e.clientX+'px',top:e.clientY+'px'});
+});
+function stopDrag() {
+  drag?.ghost?.remove();
+  drag?.cell.classList.remove('dragging');
+  drag=null;
+}
+$('board').addEventListener('pointercancel',stopDrag);
+$('board').addEventListener('pointerup',e=>{
+  if (!drag || drag.id!==e.pointerId) return;
+  const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.square')?.dataset.square;
+  const sq=drag.ghost?target:drag.sq;
+  stopDrag();
+  if (sq) choose(sq);
+});
+function drawHistory() {
+  const list=$('history');
+  const active=study.line[cursor()-1];
+  list.replaceChildren();
+  if (!study.line.length) list.innerHTML=watching()
+    ? '<div class="empty">Moves will appear here as the engine plays.</div>'
+    : '<div class="empty">Select a piece or drag it to make a move.</div>';
+
+  function drawLine(container, first, alternatives, prefix, p) {
+    let row, actions, sameTurn=false;
+    for (let node=first; node; node=node.children[0]) {
+      if (!sameTurn) {
+        if (!row || p%2===0) {
+          row=document.createElement('div');
+          row.className='row';
+          row.innerHTML='<span>'+(Math.floor(p/2)+1)+'.</span>'+(p%2?'<span>…</span>':'');
+          container.append(row);
+        }
+        actions=document.createElement('div');
+        actions.className='actions';
+        row.append(actions);
+      }
+      const path=[...prefix,node.move];
+      const btn=document.createElement('button');
+      btn.textContent=node.san;
+      if (active===node) {
+        btn.className='active';
+        btn.setAttribute('aria-current','step');
+      }
+      btn.onclick=()=>loadGame(state.start,path,{action:'extend'});
+      actions.append(btn);
+      for (const alt of alternatives) {
+        const branch=document.createElement('div');
+        branch.className='variation';
+        branch.setAttribute('role','group');
+        branch.setAttribute('aria-label','Variation');
+        container.append(branch);
+        drawLine(branch,alt,[],prefix,p);
+      }
+      sameTurn=freeChoice(node.move);
+      if (!sameTurn) {
+        if (p===23) container.insertAdjacentHTML('beforeend','<div class="event">↓ Outer ring dropped</div>');
+        ++p;
+      }
+      if (alternatives.length) {row=null; sameTurn=false;}
+      prefix=path;
+      alternatives=node.children.slice(1);
+    }
+  }
+  drawLine(list,study.root.children[0],study.root.children.slice(1),[],state.start?ply(state.start):0);
+  const current=list.querySelector('.active');
+  list.scrollTop=current?current.offsetTop+(current.offsetHeight-list.clientHeight)/2:0;
+  $('first').disabled=$('prev').disabled=!cursor();
+  $('last').disabled=$('nextMove').disabled=cursor()===study.line.length;
+  $('copyMoves').disabled=!study.line.length;
+  $('makeMain').hidden=!study.isVariation(cursor());
+}
+function render() {
+  stopDrag();
+  pieces={};
+  state.fen.split(' ')[0].split('/').forEach((line,y)=>{
+    let x=0;
+    for (const p of line) {
+      if (Number(p)) x+=Number(p);
+      else pieces[files[x++]+(8-y)]=p;
+    }
+  });
+  const done=state.result!=='*';
+  $('turn').className=done?'done':turn()==='b'?'black':'';
+  $('turn').textContent=done?({'1-0':'White wins','0-1':'Black wins','1/2-1/2':'Draw'})[state.result]
+    :(turn()==='w'?'White':'Black')+' to move'+(state.check?' · Check':'');
+  const left=state.left;
+  document.querySelector('.timer').classList.toggle('after',!left);
+  $('deadline').textContent=left?'Rim drop':'Rim dropped';
+  $('count').textContent=left?left+(left===1?' ply left':' plies left'):'6 × 6';
+  $('explain').textContent=left?'After Black’s 12th move'
+    :pendingSquare() && engineTurn()?'Free promotion on '+pendingSquare()
+    :pendingSquare()?'Select '+pendingSquare()+' to promote for free':'Play continues on b2–g7';
+  $('track').innerHTML=Array.from({length:12},(_,i)=>'<div>'+[0,1].map(j=>'<i class="'+(2*i+j<24-left?'spent':'')+'"></i>').join('')+'</div>').join('');
+  $('track').hidden=!left;
+  $('demo').hidden=!left || $('mode').value!=='study';
+  $('meter').firstElementChild.style.height=done?(state.result==='1-0'?100:state.result==='0-1'?0:50)+'%':'50%';
+  drawBoard();
+  drawHistory();
+}
+
+function activity(text,running=false) {
+  $('activity').textContent=text;
+  $('activity').classList.toggle('running',running);
+}
+function showAnalysis(data) {
+  if (!data.lines.length) return;
+  const first=data.lines[0];
+  best=data.best || first.moves[0];
+  $('depth').textContent='Depth '+data.depth;
+  $('speed').textContent=(data.nps/1000000).toFixed(2)+' Mn/s';
+  activity(data.best?'Complete':'Analysing',!data.best);
+  const v=first.kind==='mate'?Math.sign(first.value)*2000:first.value;
+  $('meter').firstElementChild.style.height=(50+48*Math.tanh(v/530))+'%';
+  $('lines').replaceChildren();
+  for (const row of data.lines) {
+    if (!row.san.length) continue;
+    const b=document.createElement('button');
+    const score=(row.value>0?'+':row.value<0?'−':'')+(row.kind==='mate'?'M'+Math.abs(row.value):(Math.abs(row.value)/100).toFixed(2));
+    b.className='line';
+    b.title=row.san.join(' ');
+    b.innerHTML='<span class="score '+(row.value>=0?'plus':'')+'">'+score+'</span><span class="sequence"><b>'+row.san[0]+'</b> '+row.san.slice(1).join(' ')+'</span>';
+    b.onpointerenter=()=>drawArrow(row.moves[0]);
+    b.onpointerleave=()=>drawArrow(best);
+    b.onclick=()=>play(row.moves[0]);
+    $('lines').append(b);
+  }
+  $('best').disabled=false;
+  $('best').innerHTML=icon('play')+'Play '+state.legal[best];
+  drawArrow(best);
+}
+function notice(text, action, disabled=true) {
+  $('lines').replaceChildren();
+  const note=document.createElement('p');
+  note.className='empty';
+  note.textContent=text;
+  $('lines').append(note);
+  $('best').disabled=disabled;
+  $('best').textContent=action;
+}
+function setToggle(stop) {
+  $('toggle').innerHTML=icon(stop?'pause':'play');
+  $('toggle').title=stop?'Pause search':'Start search';
+  $('toggle').setAttribute('aria-label',$('toggle').title);
+}
+function syncTime() {
+  const time=$('seconds');
+  const analysis=$('mode').value==='study';
+  if (!analysis && time.value==='infinite') time.value=lastSeconds;
+  $('infinite').disabled=!analysis;
+  if (time.value!=='infinite') lastSeconds=time.value;
+}
+async function analyse() {
+  syncTime();
+  if (!state) return;
+  searchRequest?.abort();
+  const controller=searchRequest=new AbortController();
+  best=null;
+  drawArrow(null);
+  const done=state.result!=='*';
+  const auto=engineTurn();
+  $('toggle').disabled=done || (!studying()&&!auto);
+  $('multipv').disabled=!studying();
+  $('multipv').textContent=studying() && lineCount===3?'3 lines':'1 line';
+  $('depth').textContent=$('speed').textContent='';
+  setToggle(false);
+  if (done) {
+    activity('Game over');
+    const reason={capture:'King captured',material:'Insufficient material',drop:state.result==='1/2-1/2'?'Both kings fell':'King fell through the rim',
+      fifty:'Fifty-move rule',repetition:'Threefold repetition',stalemate:'Stalemate',checkmate:'Checkmate'};
+    notice(reason[state.reason]+' · '+state.result,'New game',false);
+    return;
+  }
+  if (!studying()&&!auto) {
+    activity('Your turn');
+    notice('Make your move on the board.','Show analysis',false);
+    return;
+  }
+  if (paused) {
+    activity('Paused');
+    notice('Start the search when you’re ready.','Start search',false);
+    return;
+  }
+  setToggle(true);
+  activity(auto?'Thinking':'Analysing',true);
+  const player=turn()==='w'?'White':'Black';
+  notice(auto?$('engineName').textContent+' is choosing a move.':'Evaluating position…',
+    auto?(watching()?player+' to move':'Engine to move'):'Searching…');
+  try {
+    const seconds=$('seconds').value;
+    const response=await post('/analyse',{fen:state.start,moves:state.moves,mode:$('mode').value,
+      seconds:seconds==='infinite'?seconds:Number(seconds),lines:auto?1:lineCount},controller.signal);
+    const stream=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer='';
+    while (true) {
+      const {done,value}=await stream.read();
+      if (done || controller.signal.aborted) break;
+      buffer+=value;
+      const rows=buffer.split('\n');
+      buffer=rows.pop();
+      for (const row of rows) {
+        const data=JSON.parse(row);
+        if (data.error) throw Error(data.error);
+        if (!auto) showAnalysis(data);
+        else $('depth').textContent='Depth '+data.depth;
+        if (data.best) {
+          setToggle(false);
+          if (auto) play(data.best);
+          return;
+        }
+      }
+    }
+    if (!controller.signal.aborted) throw Error('Search interrupted');
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    activity('Stopped');
+    setToggle(false);
+    best=null;
+    notice(error.message,'Retry',false);
+  }
+}
+function modeChange() {
+  flipped=$('mode').value==='b';
+  selected=null;
+  paused=false;
+  if (state) render();
+  analyse();
+}
+$('mode').onchange=modeChange;
+$('seconds').onchange=()=>{paused=false;analyse();};
+$('multipv').onclick=()=>{lineCount=4-lineCount; paused=false; analyse();};
+$('toggle').onclick=()=>{
+  if ($('activity').classList.contains('running')) {
+    paused=true;
+    searchRequest?.abort();
+    setToggle(false);
+    activity('Paused');
+    if (!best) notice('The search is paused.','Resume search',false);
+  } else {paused=false; analyse();}
+};
+$('best').onclick=()=>{
+  if (state.result!=='*') $('new').click();
+  else if (best) play(best);
+  else if (!studying()&&!engineTurn()) {$('mode').value='study';modeChange();}
+  else {paused=false;analyse();}
+};
+$('new').onclick=()=>{paused=false;loadGame('',[]);};
+$('demo').onclick=()=>{paused=false;loadGame('',demo,{index:22});};
+$('first').onclick=()=>go(0);
+$('prev').onclick=()=>go(cursor()-1);
+$('nextMove').onclick=()=>go(cursor()+1);
+$('last').onclick=()=>go(study.line.length);
+$('reverse').onclick=()=>{flipped=!flipped;drawBoard();};
+$('fen').onclick=()=>copy(state.fen);
+$('copyMoves').onclick=()=>copy(study.notation(state.start?ply(state.start):0));
+$('makeMain').onclick=()=>{
+  study.promote(cursor());
+  saveStudy();
+  drawHistory();
+  toast('Variation promoted to the main line');
+};
+$('rules').onclick=()=>$('help').showModal();
+function positionSource() {
+  $('issue').textContent='';
+  $('practiceHint').hidden=!$('practice').value;
+  $('customPosition').hidden=!!$('practice').value;
+}
+$('practice').onchange=positionSource;
+$('load').onclick=()=>{positionSource();$('import').showModal();};
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+$('importForm').onsubmit=async e=>{
+  e.preventDefault();
+  if ($('practice').value) {
+    const source=$('practice').value;
+    const fen=source.startsWith('fen:')?source.slice(4):'';
+    const moves=fen?[]:source.split(' ');
+    if (await loadGame(fen,moves,{practice:true})) $('practice').value='';
+    return;
+  }
+  try {
+    const [moves,...alternatives]=Study.paths($('notation').value);
+    const fen=$('start').value.trim();
+    if (!fen&&!moves.length) throw Error('Enter a FEN or a line of moves.');
+    if (await loadGame(fen,moves,{alternatives})) $('importForm').reset();
+  } catch (error) { $('issue').textContent=error.message; }
+};
+document.addEventListener('keydown',e=>{
+  if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+  const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
+  if (key) {e.preventDefault();$(key).click();}
+  if (e.key==='Escape') {selected=null;markSelection();}
+});
+async function init() {
+  let saved;
+  try {saved=JSON.parse(localStorage.getItem(storage));} catch {}
+  if (Array.isArray(saved?.moves) && await loadGame(saved.fen,saved.moves,{index:saved.index,root:saved.root})) return;
+  await loadGame('',[]);
+}
+window.addEventListener('pagehide',()=>searchRequest?.abort());
+window.addEventListener('pageshow',e=>{if (e.persisted) analyse();});
+init();
