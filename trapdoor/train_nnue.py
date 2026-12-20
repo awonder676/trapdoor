@@ -1,25 +1,34 @@
-"""Vectorized PyTorch/Colab NNUE trainer for Trapdoor Chess (.tdat shards).
+"""High-throughput PyTorch/GPU NNUE trainer for Trapdoor Chess (.tdat shards).
 
-Architecture (ply-bucketed SCReLU, matches TrapdoorAcc perspective indexing):
+Architecture (ply-bucketed SCReLU, matches TrapdoorAcc / TrapdoorNNUE perspective indexing):
   768 -> L1 (white & black shared EmbeddingBag) -> concat [stm, opp] (2*L1)
       -> SCReLU: clamp(x, 0, 1)^2 -> bucketed linear head (24 buckets for predrop, 1 for postdrop)
+
+Performance features:
+  - Multi-directory & recursive .tdat shard discovery (--data box1 box2 ... or parent dir)
+  - Zero-sync fixed-width (B, 32) PyTorch/GPU .tdat unpacker (no nonzero(), no host syncs)
+  - Automatic GPU-resident dataset storage (fits 80M-150M+ raw 32B records directly in VRAM)
+  - Pinned-memory background prefetcher fallback when dataset exceeds VRAM
+  - 0-d GPU tensor loss accumulation (single .item() sync per epoch)
 
 Quantized C++ inference formula (magic = "TDNN0001"):
   sum_q = sum_i( clamp(acc_q[i], 0, QA)^2 * out_w_q[b, i] ) + out_b_q[b]   (int64)
   cp_stm = sum_q * SCALE / (QA * QA * QB)
 
 Examples:
-  # Verify vectorized NumPy decoder matches scalar decode_sample() (no PyTorch required):
+  # Verify NumPy + PyTorch fixed-width unpackers & EmbeddingBag parity:
   python trapdoor/train_nnue.py --selftest shards
 
-  # Train Gen 1 Moves 1-12 (Before) NNUE on Google Colab / GCP GPU:
-  python trapdoor/train_nnue.py --data shards --target predrop --hidden 256 --epochs 30 \
-      --batch-size 16384 --wdl-weight 0.5 --export-bin trapdoor_before_nnue.bin
+  # Train Gen 1/2 Moves 1-12 (Before) NNUE across 1 or more box directories:
+  python trapdoor/train_nnue.py --data b1 b2 b3 --target predrop --hidden 256 --epochs 30 \\
+      --batch-size 16384 --wdl-weight 0.5 --export-bin before_nnue.bin
 """
 import argparse
 from pathlib import Path
+import queue
 import struct
 import sys
+import threading
 import time
 
 import numpy as np
@@ -31,13 +40,33 @@ SCALE = 400
 MAGIC = b"TDNN0001"
 
 
-def load_raw_records(data_path, target="predrop", max_samples=None):
-    """Load/filter raw uint8 (N, 32) records from .tdat file(s) using NumPy."""
-    p = Path(data_path)
-    files = sorted(p.glob("*.tdat")) if p.is_dir() else [p]
+def _discover_tdat_files(data_paths):
+    if isinstance(data_paths, (str, Path)):
+        paths = [Path(data_paths)]
+    else:
+        paths = [Path(p) for p in data_paths]
+    files = []
+    seen = set()
+    for p in paths:
+        if p.is_dir():
+            found = sorted(p.rglob("*.tdat"))
+        elif p.exists():
+            found = [p]
+        else:
+            raise FileNotFoundError(f"Data path not found: {p}")
+        for f in found:
+            key = f.resolve()
+            if key not in seen:
+                seen.add(key)
+                files.append(f)
     if not files:
-        raise FileNotFoundError(f"No .tdat files found at {data_path}")
+        raise FileNotFoundError(f"No .tdat files found at {paths}")
+    return files
 
+
+def load_raw_records(data_paths, target="predrop", max_samples=None):
+    """Load/filter raw uint8 (N, 32) records from .tdat file(s)/dir(s) recursively."""
+    files = _discover_tdat_files(data_paths)
     chunks = []
     total = 0
     for f in files:
@@ -60,21 +89,16 @@ def load_raw_records(data_path, target="predrop", max_samples=None):
             break
 
     if not chunks:
-        raise ValueError(f"No samples matched target={target!r} in {data_path}")
-    raw = np.concatenate(chunks, axis=0)
+        raise ValueError(f"No samples matched target={target!r} in {data_paths}")
+    raw = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
+    del chunks
     if max_samples is not None and len(raw) > max_samples:
         raw = raw[:max_samples]
     return raw
 
 
 def unpack_tdat_batch(raw, target="predrop"):
-    """Vectorized NumPy decoder: (B, 32) uint8 -> EmbeddingBag inputs + targets.
-
-    Returns dict with:
-      w_feats (int64), b_feats (int64), offsets (int64),
-      stm (float32 0/1), bucket (int64), score_cp (float32 White POV), wdl (float32 0/1/2),
-      counts (int64)
-    """
+    """Vectorized NumPy decoder: (B, 32) uint8 -> variable-length EmbeddingBag inputs + targets."""
     b_size = raw.shape[0]
     occ_bits = np.unpackbits(raw[:, 0:8], axis=1, bitorder="little")  # (B, 64)
     row_idx, sq_idx = np.nonzero(occ_bits)
@@ -117,16 +141,105 @@ def unpack_tdat_batch(raw, target="predrop"):
     }
 
 
-def run_selftest(data_path):
-    """Compare vectorized unpack_tdat_batch() against scalar run_datagen.decode_sample()."""
+class TdatUnpacker:
+    """Zero-sync fixed-width (B, 32) PyTorch/GPU .tdat unpacker (padding_idx=768)."""
+
+    def __init__(self, device, target="predrop"):
+        import torch
+
+        self.device = device
+        self.target = target
+        self.bit_shifts = torch.arange(8, device=device, dtype=torch.uint8)
+        self.sq_arange = torch.arange(64, device=device, dtype=torch.int64)
+        self.pos_arange = torch.arange(32, device=device, dtype=torch.int64)
+
+    def unpack(self, raw_u8):
+        import torch
+
+        b_size = raw_u8.shape[0]
+        occ_bits = ((raw_u8[:, 0:8].unsqueeze(2) >> self.bit_shifts) & 1).reshape(b_size, 64)
+        occ_bool = occ_bits.bool()
+        counts = occ_bits.sum(dim=1, dtype=torch.int64)
+        local_idx = occ_bits.to(torch.int64).cumsum(dim=1) - 1
+        slot = torch.where(occ_bool, local_idx.clamp(0, 31), 32)
+
+        sq_buf = torch.zeros((b_size, 33), dtype=torch.int64, device=self.device)
+        sq_buf.scatter_(1, slot, self.sq_arange.unsqueeze(0).expand(b_size, 64))
+        sq32 = sq_buf[:, :32]
+
+        pcs = raw_u8[:, 8:24]
+        nibs32 = torch.stack((pcs & 0x0F, (pcs >> 4) & 0x0F), dim=2).reshape(b_size, 32).to(torch.int64)
+        valid = self.pos_arange.unsqueeze(0) < counts.unsqueeze(1)
+        w_feats32 = torch.where(valid, nibs32 * 64 + sq32, 768)
+        b_feats32 = torch.where(valid, ((nibs32 + 6) % 12) * 64 + (sq32 ^ 56), 768)
+
+        score_u16 = raw_u8[:, 24].to(torch.int32) | (raw_u8[:, 25].to(torch.int32) << 8)
+        score_cp = torch.where(score_u16 >= 32768, score_u16 - 65536, score_u16).to(torch.float32)
+        stm = raw_u8[:, 26].to(torch.float32)
+        left = raw_u8[:, 27].to(torch.int64)
+        wdl = raw_u8[:, 28].to(torch.float32)
+
+        if self.target == "predrop":
+            bucket = (left - 1).clamp(0, 23)
+        elif self.target == "postdrop":
+            bucket = torch.zeros(b_size, dtype=torch.int64, device=self.device)
+        else:
+            bucket = left.clamp(0, 24)
+
+        return w_feats32, b_feats32, counts, stm, bucket, score_cp, wdl
+
+
+def _make_model(hidden=256, num_buckets=24):
+    import torch
+    import torch.nn as nn
+
+    class TrapdoorNNUE(nn.Module):
+        def __init__(self, hidden_dim=256, n_buckets=24):
+            super().__init__()
+            self.hidden = hidden_dim
+            self.num_buckets = n_buckets
+            self.ft = nn.EmbeddingBag(769, hidden_dim, mode="sum", padding_idx=768)
+            self.ft_bias = nn.Parameter(torch.zeros(hidden_dim))
+            self.out_w = nn.Parameter(torch.zeros(n_buckets, 2 * hidden_dim))
+            self.out_b = nn.Parameter(torch.zeros(n_buckets))
+            nn.init.normal_(self.ft.weight, std=0.05)
+            with torch.no_grad():
+                self.ft.weight.data[768].zero_()
+            nn.init.normal_(self.out_w, std=0.02)
+
+        def forward(self, w_feats32, b_feats32, stm, bucket):
+            acc_w = self.ft(w_feats32) + self.ft_bias
+            acc_b = self.ft(b_feats32) + self.ft_bias
+            is_black = (stm > 0.5).unsqueeze(1)
+            acc_stm = torch.where(is_black, acc_b, acc_w)
+            acc_opp = torch.where(is_black, acc_w, acc_b)
+            h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
+            w = self.out_w[bucket]
+            b = self.out_b[bucket]
+            out_stm = (h * w).sum(dim=1) + b
+            # Return White-POV logit (1.0 == SCALE centipawns)
+            return out_stm * (1.0 - 2.0 * stm)
+
+    return TrapdoorNNUE(hidden_dim=hidden, n_buckets=num_buckets)
+
+
+def run_selftest(data_paths):
+    """Compare NumPy & PyTorch fixed-width unpackers against decode_sample() and sparse EmbeddingBag."""
+    import torch
+    import torch.nn as nn
+
     here = Path(__file__).resolve().parent
     if str(here) not in sys.path:
         sys.path.insert(0, str(here))
     from run_datagen import decode_sample
 
-    raw = load_raw_records(data_path, target="all", max_samples=5000)
+    raw = load_raw_records(data_paths, target="all", max_samples=5000)
     batch = unpack_tdat_batch(raw, target="all")
     piece_map = "PNBRQKpnbrqk"
+
+    devices = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devices.append(torch.device("cuda"))
 
     for i in range(raw.shape[0]):
         s = decode_sample(raw[i].tobytes())
@@ -153,6 +266,59 @@ def run_selftest(data_path):
         assert int(batch["wdl"][i]) == s["wdl"], f"Sample {i} wdl mismatch"
         assert int(batch["bucket"][i]) == s["left"], f"Sample {i} bucket mismatch"
 
+    for dev in devices:
+        unpacker = TdatUnpacker(dev, target="all")
+        raw_t = torch.from_numpy(raw).to(dev)
+        wf32, bf32, cnt, stm, bkt, sc, wdl = unpacker.unpack(raw_t)
+        wf32_c = wf32.cpu().numpy()
+        bf32_c = bf32.cpu().numpy()
+        cnt_c = cnt.cpu().numpy()
+        stm_c = stm.cpu().numpy()
+        bkt_c = bkt.cpu().numpy()
+        sc_c = sc.cpu().numpy()
+        wdl_c = wdl.cpu().numpy()
+
+        for i in range(raw.shape[0]):
+            start = int(batch["offsets"][i])
+            c_np = int(batch["counts"][i])
+            assert int(cnt_c[i]) == c_np, f"[{dev}] Sample {i} count mismatch"
+            assert np.array_equal(wf32_c[i, :c_np], batch["w_feats"][start : start + c_np]), (
+                f"[{dev}] Sample {i} w_feats32 mismatch"
+            )
+            assert np.all(wf32_c[i, c_np:] == 768), f"[{dev}] Sample {i} w_feats32 pad mismatch"
+            assert np.array_equal(bf32_c[i, :c_np], batch["b_feats"][start : start + c_np]), (
+                f"[{dev}] Sample {i} b_feats32 mismatch"
+            )
+            assert np.all(bf32_c[i, c_np:] == 768), f"[{dev}] Sample {i} b_feats32 pad mismatch"
+            assert float(stm_c[i]) == float(batch["stm"][i]), f"[{dev}] Sample {i} stm mismatch"
+            assert int(bkt_c[i]) == int(batch["bucket"][i]), f"[{dev}] Sample {i} bucket mismatch"
+            assert float(sc_c[i]) == float(batch["score_cp"][i]), f"[{dev}] Sample {i} score mismatch"
+            assert float(wdl_c[i]) == float(batch["wdl"][i]), f"[{dev}] Sample {i} wdl mismatch"
+
+        # Verify padded EmbeddingBag(769, padding_idx=768) matches sparse EmbeddingBag(768)
+        torch.manual_seed(0)
+        model = _make_model(hidden=64, num_buckets=25).to(dev)
+        model.eval()
+        sparse_ft = nn.EmbeddingBag(768, 64, mode="sum").to(dev)
+        with torch.no_grad():
+            sparse_ft.weight.copy_(model.ft.weight[:768])
+            out_pad = model(wf32, bf32, stm, bkt)
+
+            wf_s = torch.from_numpy(batch["w_feats"]).to(dev)
+            bf_s = torch.from_numpy(batch["b_feats"]).to(dev)
+            off_s = torch.from_numpy(batch["offsets"]).to(dev)
+            acc_w = sparse_ft(wf_s, off_s) + model.ft_bias
+            acc_b = sparse_ft(bf_s, off_s) + model.ft_bias
+            is_black = (stm > 0.5).unsqueeze(1)
+            acc_stm = torch.where(is_black, acc_b, acc_w)
+            acc_opp = torch.where(is_black, acc_w, acc_b)
+            h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
+            out_sparse = ((h * model.out_w[bkt]).sum(dim=1) + model.out_b[bkt]) * (1.0 - 2.0 * stm)
+            max_diff = float((out_pad - out_sparse).abs().max().item())
+            assert max_diff < 1e-5, f"[{dev}] EmbeddingBag parity diff too large: {max_diff}"
+            assert float(model.ft.weight[768].abs().max().item()) == 0.0, f"[{dev}] pad row non-zero!"
+        print(f"SELFTEST [{dev}] OK: {raw.shape[0]:,} samples exact, EmbeddingBag max_diff={max_diff:.2e}")
+
     print(f"SELFTEST PASSED: {raw.shape[0]:,} samples match decode_sample() bit-for-bit.")
 
 
@@ -164,7 +330,7 @@ def export_quantized_bin(model, out_bin, target, num_buckets, qa=QA, qb=QB, scal
     target_id = {"predrop": 0, "postdrop": 1, "all": 2}[target]
 
     with torch.no_grad():
-        ft_w = torch.round(model.ft.weight.detach().cpu() * qa).clamp(-32767, 32767).to(torch.int16).numpy()
+        ft_w = torch.round(model.ft.weight[:768].detach().cpu() * qa).clamp(-32767, 32767).to(torch.int16).numpy()
         ft_b = torch.round(model.ft_bias.detach().cpu() * qa).clamp(-32767, 32767).to(torch.int16).numpy()
         out_w = torch.round(model.out_w.detach().cpu() * qb).clamp(-32767, 32767).to(torch.int16).numpy()
         out_b = torch.round(model.out_b.detach().cpu() * (qa * qa * qb)).clamp(-2147483647, 2147483647).to(torch.int32).numpy()
@@ -187,16 +353,14 @@ def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out
     import torch
 
     n_chk = min(2048, raw_val.shape[0])
-    batch = unpack_tdat_batch(raw_val[:n_chk], target=target)
+    sample_raw = raw_val[:n_chk]
+    batch = unpack_tdat_batch(sample_raw, target=target)
     device = next(model.parameters()).device
+    unpacker = TdatUnpacker(device, target=target)
 
     with torch.no_grad():
-        wf = torch.from_numpy(batch["w_feats"]).to(device)
-        bf = torch.from_numpy(batch["b_feats"]).to(device)
-        off = torch.from_numpy(batch["offsets"]).to(device)
-        stm = torch.from_numpy(batch["stm"]).to(device)
-        bkt = torch.from_numpy(batch["bucket"]).to(device)
-        cp_float = (model(wf, bf, off, stm, bkt) * SCALE).cpu().numpy()
+        wf32, bf32, _, stm, bkt, _, _ = unpacker.unpack(torch.from_numpy(sample_raw).to(device))
+        cp_float = (model(wf32, bf32, stm, bkt) * SCALE).cpu().numpy()
 
     # Exact int64 quantized forward pass
     ft_w_i64 = ft_w_q.astype(np.int64)
@@ -227,122 +391,173 @@ def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out
     print(f"Float32 vs Int16 Quantized check ({n_chk} pos): MAE={mae:.2f} cp, Max={max_err:.2f} cp")
 
 
+def _iter_prefetched_batches(raw_np, order_np, bs, device):
+    """Stream raw uint8 (B, 32) batches from CPU RAM to CUDA via pinned memory prefetch queue."""
+    import torch
+
+    q = queue.Queue(maxsize=4)
+    sentinel = object()
+    err_box = []
+
+    def producer():
+        try:
+            n = order_np.shape[0]
+            for off in range(0, n, bs):
+                idx = order_np[off : off + bs]
+                chunk = raw_np[idx]
+                t_cpu = torch.from_numpy(chunk)
+                if device.type == "cuda":
+                    t_cpu = t_cpu.pin_memory()
+                q.put(t_cpu)
+        except Exception as exc:
+            err_box.append(exc)
+        finally:
+            q.put(sentinel)
+
+    th = threading.Thread(target=producer, daemon=True)
+    th.start()
+    while True:
+        item = q.get()
+        if item is sentinel:
+            break
+        if device.type == "cuda":
+            yield item.to(device, non_blocking=True)
+        else:
+            yield item
+    th.join()
+    if err_box:
+        raise err_box[0]
+
+
 def train(args):
     import torch
-    import torch.nn as nn
     import torch.nn.functional as F
-
-    class TrapdoorNNUE(nn.Module):
-        def __init__(self, hidden=256, num_buckets=24):
-            super().__init__()
-            self.hidden = hidden
-            self.num_buckets = num_buckets
-            self.ft = nn.EmbeddingBag(768, hidden, mode="sum")
-            self.ft_bias = nn.Parameter(torch.zeros(hidden))
-            self.out_w = nn.Parameter(torch.zeros(num_buckets, 2 * hidden))
-            self.out_b = nn.Parameter(torch.zeros(num_buckets))
-            nn.init.normal_(self.ft.weight, std=0.05)
-            nn.init.normal_(self.out_w, std=0.02)
-
-        def forward(self, w_feats, b_feats, offsets, stm, bucket):
-            acc_w = self.ft(w_feats, offsets) + self.ft_bias
-            acc_b = self.ft(b_feats, offsets) + self.ft_bias
-            is_black = (stm > 0.5).unsqueeze(1)
-            acc_stm = torch.where(is_black, acc_b, acc_w)
-            acc_opp = torch.where(is_black, acc_w, acc_b)
-            h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
-            w = self.out_w[bucket]
-            b = self.out_b[bucket]
-            out_stm = (h * w).sum(dim=1) + b
-            # Return White-POV logit (1.0 == SCALE centipawns)
-            return out_stm * (1.0 - 2.0 * stm)
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
     print(f"Device: {device} | Loading data from {args.data} (target={args.target})...", flush=True)
 
     raw = load_raw_records(args.data, target=args.target, max_samples=args.max_samples)
+    n_total = raw.shape[0]
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(raw.shape[0])
-    n_val = max(1, min(int(0.02 * raw.shape[0]), 200000))
-    val_raw = raw[perm[:n_val]]
-    trn_raw = raw[perm[n_val:]]
-    print(f"Loaded {raw.shape[0]:,} samples: train={trn_raw.shape[0]:,}, val={val_raw.shape[0]:,}", flush=True)
+    n_val = max(1, min(int(0.02 * n_total), 200000))
+    val_idx = rng.choice(n_total, size=n_val, replace=False)
+    is_val = np.zeros(n_total, dtype=bool)
+    is_val[val_idx] = True
+    val_raw = np.ascontiguousarray(raw[is_val])
+    trn_raw = np.ascontiguousarray(raw[~is_val])
+    del raw, is_val, val_idx
+    n_trn = trn_raw.shape[0]
+    print(f"Loaded {n_total:,} samples: train={n_trn:,}, val={n_val:,}", flush=True)
 
+    gpu_resident = False
+    if device.type == "cuda" and args.gpu_resident != "off":
+        free_vram, _ = torch.cuda.mem_get_info(device)
+        needed_bytes = trn_raw.nbytes + val_raw.nbytes + 4 * n_trn
+        if args.gpu_resident == "on" or needed_bytes < int(0.55 * free_vram):
+            gpu_resident = True
+            trn_raw_t = torch.from_numpy(trn_raw).to(device)
+            val_raw_t = torch.from_numpy(val_raw).to(device)
+            gb = (trn_raw.nbytes + val_raw.nbytes) / (1024 ** 3)
+            print(f"Mode: GPU-resident ({gb:.2f} GB in VRAM)", flush=True)
+        else:
+            free_gb = free_vram / (1024 ** 3)
+            need_gb = needed_bytes / (1024 ** 3)
+            print(
+                f"Mode: Streaming prefetch (need {need_gb:.2f} GB, free VRAM {free_gb:.2f} GB)",
+                flush=True,
+            )
+    else:
+        print(f"Mode: {'Streaming prefetch' if device.type == 'cuda' else 'CPU'}", flush=True)
+
+    unpacker = TdatUnpacker(device, target=args.target)
     num_buckets = {"predrop": 24, "postdrop": 1, "all": 25}[args.target]
-    model = TrapdoorNNUE(hidden=args.hidden, num_buckets=num_buckets).to(device)
+    model = _make_model(hidden=args.hidden, num_buckets=num_buckets).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs), eta_min=args.lr * 0.01)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+        opt, T_max=max(1, args.epochs), eta_min=args.lr * 0.01
+    )
 
     bs = args.batch_size
     wdl_w = args.wdl_weight
+    inv_scale = 1.0 / float(SCALE)
 
     def eval_val():
         model.eval()
-        loss_sum = 0.0
-        n_seen = 0
+        loss_sum = torch.zeros((), dtype=torch.float64, device=device)
         with torch.no_grad():
-            for off in range(0, val_raw.shape[0], bs):
-                chunk = val_raw[off : off + bs]
-                b = unpack_tdat_batch(chunk, target=args.target)
-                wf = torch.from_numpy(b["w_feats"]).to(device)
-                bf = torch.from_numpy(b["b_feats"]).to(device)
-                ofs = torch.from_numpy(b["offsets"]).to(device)
-                stm = torch.from_numpy(b["stm"]).to(device)
-                bkt = torch.from_numpy(b["bucket"]).to(device)
-                sc = torch.from_numpy(b["score_cp"]).to(device)
-                wdl = torch.from_numpy(b["wdl"]).to(device)
-
-                pred = torch.sigmoid(model(wf, bf, ofs, stm, bkt))
-                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc / float(SCALE))
-                loss = F.mse_loss(pred, tgt, reduction="sum")
-                loss_sum += float(loss.item())
-                n_seen += chunk.shape[0]
-        return loss_sum / max(1, n_seen)
+            for off in range(0, n_val, bs):
+                if gpu_resident:
+                    chunk_u8 = val_raw_t[off : off + bs]
+                else:
+                    chunk_u8 = torch.from_numpy(val_raw[off : off + bs]).to(device, non_blocking=True)
+                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8)
+                pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
+                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
+                loss_sum += F.mse_loss(pred, tgt, reduction="sum").to(torch.float64)
+        return float(loss_sum.item()) / max(1, n_val)
 
     best_val = float("inf")
     t_start = time.monotonic()
     for epoch in range(1, args.epochs + 1):
         model.train()
-        order = rng.permutation(trn_raw.shape[0])
-        trn_loss_sum = 0.0
-        n_seen = 0
+        trn_loss_sum = torch.zeros((), dtype=torch.float64, device=device)
         t_ep = time.monotonic()
 
-        for off in range(0, trn_raw.shape[0], bs):
-            idx = order[off : off + bs]
-            chunk = trn_raw[idx]
-            b = unpack_tdat_batch(chunk, target=args.target)
-            wf = torch.from_numpy(b["w_feats"]).to(device, non_blocking=True)
-            bf = torch.from_numpy(b["b_feats"]).to(device, non_blocking=True)
-            ofs = torch.from_numpy(b["offsets"]).to(device, non_blocking=True)
-            stm = torch.from_numpy(b["stm"]).to(device, non_blocking=True)
-            bkt = torch.from_numpy(b["bucket"]).to(device, non_blocking=True)
-            sc = torch.from_numpy(b["score_cp"]).to(device, non_blocking=True)
-            wdl = torch.from_numpy(b["wdl"]).to(device, non_blocking=True)
+        if gpu_resident:
+            order = torch.randperm(n_trn, device=device, dtype=torch.int32)
+            for off in range(0, n_trn, bs):
+                idx = order[off : off + bs].long()
+                chunk_u8 = trn_raw_t[idx]
+                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8)
 
-            opt.zero_grad(set_to_none=True)
-            pred = torch.sigmoid(model(wf, bf, ofs, stm, bkt))
-            tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc / float(SCALE))
-            loss = F.mse_loss(pred, tgt)
-            loss.backward()
-            opt.step()
+                opt.zero_grad(set_to_none=True)
+                pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
+                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
+                loss = F.mse_loss(pred, tgt)
+                loss.backward()
+                opt.step()
 
-            # Quantization-aware clamping so int16 weights stay safely inside range
-            with torch.no_grad():
-                model.ft.weight.clamp_(-1.98, 1.98)
-                model.ft_bias.clamp_(-1.98, 1.98)
-                model.out_w.clamp_(-8.0, 8.0)
+                with torch.no_grad():
+                    model.ft.weight.clamp_(-1.98, 1.98)
+                    model.ft.weight[768].zero_()
+                    model.ft_bias.clamp_(-1.98, 1.98)
+                    model.out_w.clamp_(-8.0, 8.0)
 
-            trn_loss_sum += float(loss.item()) * chunk.shape[0]
-            n_seen += chunk.shape[0]
+                trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
+        else:
+            order_np = rng.permutation(n_trn)
+            batch_iter = (
+                _iter_prefetched_batches(trn_raw, order_np, bs, device)
+                if device.type == "cuda"
+                else (torch.from_numpy(trn_raw[order_np[off : off + bs]]) for off in range(0, n_trn, bs))
+            )
+            for chunk_u8 in batch_iter:
+                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8)
+
+                opt.zero_grad(set_to_none=True)
+                pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
+                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
+                loss = F.mse_loss(pred, tgt)
+                loss.backward()
+                opt.step()
+
+                with torch.no_grad():
+                    model.ft.weight.clamp_(-1.98, 1.98)
+                    model.ft.weight[768].zero_()
+                    model.ft_bias.clamp_(-1.98, 1.98)
+                    model.out_w.clamp_(-8.0, 8.0)
+
+                trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
 
         sched.step()
-        trn_loss = trn_loss_sum / max(1, n_seen)
+        trn_loss = float(trn_loss_sum.item()) / max(1, n_trn)
         val_loss = eval_val()
         ep_s = time.monotonic() - t_ep
-        rate = n_seen / max(0.001, ep_s)
+        rate = n_trn / max(0.001, ep_s)
         mark = ""
         if val_loss < best_val:
             best_val = val_loss
@@ -365,8 +580,8 @@ def train(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--selftest", type=Path, help="Verify NumPy decoder against run_datagen.decode_sample()")
-    parser.add_argument("--data", type=Path, help="Path to .tdat file or directory of shards")
+    parser.add_argument("--selftest", nargs="+", type=Path, help="Verify unpackers & EmbeddingBag parity")
+    parser.add_argument("--data", nargs="+", type=Path, help="Path(s) to .tdat file(s) or directories (recursive)")
     parser.add_argument("--target", choices=("predrop", "postdrop", "all"), default="predrop")
     parser.add_argument("--hidden", type=int, default=256)
     parser.add_argument("--epochs", type=int, default=30)
@@ -377,6 +592,12 @@ def main():
     parser.add_argument("--max-samples", type=int, help="Optional cap on loaded positions")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument(
+        "--gpu-resident",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="Store raw uint8 dataset directly in GPU VRAM (auto if <55%% free VRAM)",
+    )
     parser.add_argument("--checkpoint", type=Path, default=Path("best_trapdoor_nnue.pt"))
     parser.add_argument("--export-bin", type=Path, default=Path("trapdoor_before_nnue.bin"))
     args = parser.parse_args()

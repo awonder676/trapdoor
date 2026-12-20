@@ -81,7 +81,7 @@ def render_ascii(sample):
 def inspect_shards(target):
     target = Path(target)
     if target.is_dir():
-        files = sorted(target.glob("*.tdat"))
+        files = sorted(target.rglob("*.tdat"))
     else:
         files = [target]
     if not files:
