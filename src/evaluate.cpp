@@ -327,22 +327,15 @@ void Evaluation<T>::initialize() {
         mobilityArea[Us] = AllSquares;
     else
         mobilityArea[Us] =
-          ~(b | pos.pieces(Us, KING, QUEEN) | pos.blockers_for_king(Us) | pe->pawn_attacks(Them)
-            | (pos.pieces(Us, SHOGI_PAWN) & shift<Down>(pos.pieces(Us)))
-            | shift<Down>(pos.pieces(Them, SHOGI_PAWN, SOLDIER))
-            | shift<EAST>(pos.promoted_soldiers(Them)) | shift<WEST>(pos.promoted_soldiers(Them)));
+          ~(b | pos.pieces(Us, KING, QUEEN) | pos.blockers_for_king(Us) | pe->pawn_attacks(Them));
 
     // Initialize attackedBy[] for king and pawns
     attackedBy[Us][KING] = ksq == SQ_NONE             ? Bitboard(0)
                          : pos.variant()->fastTrapdoor ? attacks_bb<KING>(ksq) & pos.board_bb()
                                                        : pos.attacks_from(Us, KING, ksq);
-    attackedBy[Us][PAWN] = pe->pawn_attacks(Us);
-    attackedBy[Us][SHOGI_PAWN] = shift<Up>(pos.pieces(Us, SHOGI_PAWN));
-    attackedBy[Us][ALL_PIECES] =
-      attackedBy[Us][KING] | attackedBy[Us][PAWN] | attackedBy[Us][SHOGI_PAWN];
-    attackedBy2[Us] = (attackedBy[Us][KING] & attackedBy[Us][PAWN])
-                    | (attackedBy[Us][KING] & attackedBy[Us][SHOGI_PAWN])
-                    | (attackedBy[Us][PAWN] & attackedBy[Us][SHOGI_PAWN]) | dblAttackByPawn;
+    attackedBy[Us][PAWN]       = pe->pawn_attacks(Us);
+    attackedBy[Us][ALL_PIECES] = attackedBy[Us][KING] | attackedBy[Us][PAWN];
+    attackedBy2[Us]            = (attackedBy[Us][KING] & attackedBy[Us][PAWN]) | dblAttackByPawn;
 
     // Init our king safety tables
     if (!pos.count<KING>(Us))
@@ -356,8 +349,7 @@ void Evaluation<T>::initialize() {
         kingRing[Us] = attacks_bb<KING>(s) | s;
     }
 
-    kingAttackersCount[Them] =
-      popcount(kingRing[Us] & (pe->pawn_attacks(Them) | shift<Down>(pos.pieces(Them, SHOGI_PAWN))));
+    kingAttackersCount[Them] = popcount(kingRing[Us] & pe->pawn_attacks(Them));
     kingAttacksCount[Them] = kingAttackersWeight[Them] = 0;
     kingAttackersCountInHand[Them] = kingAttackersWeightInHand[Them] = 0;
 
@@ -411,7 +403,7 @@ Score Evaluation<T>::pieces(PieceType type) {
         if (b & kingRing[Them])
         {
             kingAttackersCount[Us]++;
-            kingAttackersWeight[Us] += KingAttackWeights[std::min(Pt, FAIRY_PIECES)];
+            kingAttackersWeight[Us] += KingAttackWeights[Pt];
             kingAttacksCount[Us] += popcount(b & attackedBy[Them][KING]);
         }
 
@@ -457,12 +449,6 @@ Score Evaluation<T>::pieces(PieceType type) {
                 score -= KingProximity * distance(s, pos.square<KING>(Us))
                        * distance(s, pos.square<KING>(Them));
         }
-
-        else if (pos.count<KING>(Us) && (Pt == FERS || Pt == SILVER))
-            score -= EndgameKingProximity * (distance(s, pos.square<KING>(Us)) - 2);
-
-        if (Pt == SOLDIER && (pos.pieces(Us, SOLDIER) & rank_bb(s) & adjacent_files_bb(s)))
-            score += ConnectedSoldier;
 
         if (Pt == BISHOP || Pt == KNIGHT)
         {
@@ -575,11 +561,11 @@ Score Evaluation<T>::hand(PieceType pt) {
     {
         Bitboard b = pos.drop_region(Us, pt) & ~pos.pieces()
                    & (~attackedBy2[Them] | attackedBy[Us][ALL_PIECES]);
-        if ((b & kingRing[Them]) && pt != SHOGI_PAWN)
+        if (b & kingRing[Them])
         {
             kingAttackersCountInHand[Us] += pos.count_in_hand(Us, pt);
             kingAttackersWeightInHand[Us] +=
-              KingAttackWeights[std::min(pt, FAIRY_PIECES)] * pos.count_in_hand(Us, pt);
+              KingAttackWeights[std::min(pt, QUEEN)] * pos.count_in_hand(Us, pt);
             kingAttacksCount[Us] += popcount(b & attackedBy[Them][KING]);
         }
         Bitboard theirHalf =
@@ -700,24 +686,13 @@ Score Evaluation<T>::king() const {
                     unsafeChecks |= pawnChecks;
             }
             break;
-        case SHOGI_PAWN :
-            if (pos.promoted_piece_type(pt))
-            {
-                otherChecks = attacks_bb(Us, pos.promoted_piece_type(pt), ksq, pos.pieces())
-                            & attackedBy[Them][pt] & pos.promotion_zone(Them) & pos.board_bb();
-                if (otherChecks & safe)
-                    kingDanger += SafeCheck[FAIRY_PIECES][more_than_one(otherChecks & safe)];
-                else
-                    unsafeChecks |= otherChecks;
-            }
-            break;
         case KING :
             break;
         default :
             otherChecks =
               attacks_bb(Us, pt, ksq, pos.pieces()) & get_attacks(Them, pt) & pos.board_bb();
             if (otherChecks & safe)
-                kingDanger += SafeCheck[FAIRY_PIECES][more_than_one(otherChecks & safe)];
+                kingDanger += SafeCheck[std::min(pt, QUEEN)][more_than_one(otherChecks & safe)];
             else
                 unsafeChecks |= otherChecks;
         }
@@ -801,9 +776,6 @@ Score Evaluation<T>::king() const {
 
     if (checks)
         score += make_score(0, mg_value(score) * 2 / (2 + pos.checks_remaining(Them)));
-
-    if (kingType == WAZIR)
-        score += make_score(0, mg_value(score) / 2);
 
     // For drop games, king danger is independent of game phase, but dependent on material density
     if (handCaptures || twoBoards)
@@ -899,13 +871,11 @@ Score Evaluation<T>::threats() const {
     }
 
     // Non-pawn enemies
-    nonPawnEnemies = pos.pieces(Them) & ~pos.pieces(PAWN, SHOGI_PAWN) & ~pos.pieces(SOLDIER);
+    nonPawnEnemies = pos.pieces(Them) & ~pos.pieces(PAWN);
 
     // Squares strongly protected by the enemy, either because they defend the
     // square with a pawn, or because they defend the square twice and we don't.
-    stronglyProtected =
-      (attackedBy[Them][PAWN] | attackedBy[Them][SHOGI_PAWN] | attackedBy[Them][SOLDIER])
-      | (attackedBy2[Them] & ~attackedBy2[Us]);
+    stronglyProtected = attackedBy[Them][PAWN] | (attackedBy2[Them] & ~attackedBy2[Us]);
 
     // Non-pawn enemies, strongly protected
     defended = nonPawnEnemies & stronglyProtected;
@@ -954,8 +924,7 @@ Score Evaluation<T>::threats() const {
     b &= ~attackedBy[Them][PAWN] & safe;
 
     // Bonus for safe pawn threats on the next move
-    b = (pawn_attacks_bb<Us>(b) | shift<Up>(shift<Up>(pos.pieces(Us, SHOGI_PAWN, SOLDIER))))
-      & nonPawnEnemies;
+    b = pawn_attacks_bb<Us>(b) & nonPawnEnemies;
     score += ThreatByPawnPush * popcount(b);
 
     // Bonus for threats on the next moves against enemy queen
@@ -1112,28 +1081,6 @@ Score Evaluation<T>::passed() const {
     }
     score = make_score(mg_value(score) * int(maxMg - PawnValueMg) / (QueenValueMg - PawnValueMg),
                        eg_value(score) * int(maxEg - PawnValueEg) / (QueenValueEg - PawnValueEg));
-
-    // Score passed shogi pawns
-    PieceType pt = pos.promoted_piece_type(SHOGI_PAWN);
-    if (pt != NO_PIECE_TYPE)
-    {
-        b = pos.pieces(Us, SHOGI_PAWN);
-        while (b)
-        {
-            Square s = pop_lsb(b);
-            if ((pos.pieces(Them, SHOGI_PAWN) & forward_file_bb(Us, s))
-                || pos.promotion_square(Us, s) == SQ_NONE)
-                continue;
-
-            Square blockSq = s + Up;
-            int    d       = 2
-                  * std::max(relative_rank(Us, pos.promotion_square(Us, s), pos.max_rank())
-                               - relative_rank(Us, s, pos.max_rank()),
-                             1);
-            d += !!(attackedBy[Them][ALL_PIECES] & ~attackedBy2[Us] & blockSq);
-            score += make_score(PieceValue[MG][pt], PieceValue[EG][pt]) / (d * d);
-        }
-    }
 
     if constexpr (T)
         Trace::add(PASSED, Us, score);
@@ -1350,9 +1297,7 @@ template<Tracing T>
 template<Color Us>
 Score Evaluation<T>::variant() const {
 
-    constexpr Color     Them = ~Us;
-    constexpr Direction Down = pawn_push(Them);
-
+    constexpr Color Them = ~Us;
     Score score = SCORE_ZERO;
 
     if (pos.plies_to_drop())
@@ -1383,189 +1328,8 @@ Score Evaluation<T>::variant() const {
         return score;
     }
 
-    // Capture the flag
-    if (pos.flag_region(Us))
-    {
-        Bitboard ctfPieces  = pos.pieces(Us, pos.flag_piece(Us));
-        Bitboard ctfTargets = pos.flag_region(Us) & pos.board_bb();
-        Bitboard onHold     = 0;
-        Bitboard onHold2    = 0;
-        Bitboard processed  = 0;
-        Bitboard blocked    = pos.pieces(Us, PAWN) | attackedBy[Them][ALL_PIECES];
-        Bitboard doubleBlocked =
-          attackedBy2[Them]
-          | (pos.pieces(Us, PAWN) & (shift<Down>(pos.pieces()) | attackedBy[Them][ALL_PIECES]))
-          | (pos.pieces(Them) & pe->pawn_attacks(Them))
-          | (pawn_attacks_bb<Them>(pos.pieces(Them, PAWN) & pe->pawn_attacks(Them)));
-        Bitboard inaccessible = pos.pieces(Us, PAWN) & shift<Down>(pos.pieces(Them, PAWN));
-        // Traverse all paths of the CTF pieces to the CTF targets.
-        // Put squares that are attacked or occupied on hold for one iteration.
-        // This reflects that likely a move will be needed to block or capture the attack.
-        // If all piece types are eligible, use the king path as a proxy for distance.
-        PieceType ptCtf = pos.flag_piece(Us) == ALL_PIECES ? KING : pos.flag_piece(Us);
-        for (int dist = 0; (ctfPieces || onHold || onHold2) && (ctfTargets & ~processed); dist++)
-        {
-            int wins = popcount(ctfTargets & ctfPieces);
-            if (wins)
-            {
-                // Avoid overflow of the score halves for many wins
-                int bonus = 4000 * wins / (wins + dist * dist);
-                score += make_score(bonus, bonus);
-            }
-            Bitboard current = ctfPieces & ~ctfTargets;
-            processed |= ctfPieces;
-            ctfPieces = onHold & ~processed;
-            onHold    = onHold2 & ~processed;
-            onHold2   = 0;
-            while (current)
-            {
-                Square   s       = pop_lsb(current);
-                Bitboard attacks = ((PseudoAttacks[Us][ptCtf][s] & pos.pieces())
-                                    | (PseudoMoves[0][Us][ptCtf][s] & ~pos.pieces()))
-                                 & ~processed & pos.board_bb();
-                ctfPieces |= attacks & ~blocked;
-                onHold |= attacks & ~doubleBlocked;
-                onHold2 |= attacks & ~inaccessible;
-            }
-        }
-    }
-
-    // nCheck
-    if (pos.check_counting())
-    {
-        int remainingChecks = pos.checks_remaining(Us);
-        assert(remainingChecks > 0);
-        score += make_score(3600, 1000) / (remainingChecks * remainingChecks);
-    }
-
-    // Extinction
-    if (pos.extinction_value() != VALUE_NONE)
-    {
-        for (PieceSet ps = pos.extinction_piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            if (pt != ALL_PIECES)
-            {
-                // Single piece type extinction bonus
-                int denom = std::max(pos.count(Us, pt) - pos.extinction_piece_count(), 1);
-                if (pos.count(Them, pt) >= pos.extinction_opponent_piece_count()
-                    || pos.two_boards())
-                    score += make_score(1000000 / (500 + PieceValue[MG][pt]),
-                                        1000000 / (500 + PieceValue[EG][pt]))
-                           / (denom * denom) * (pos.extinction_value() / VALUE_MATE);
-            }
-            else if (pos.extinction_value() == VALUE_MATE)
-            {
-                // Losing chess variant bonus
-                score += make_score(pos.non_pawn_material(Us), pos.non_pawn_material(Us))
-                       / std::max(pos.count<ALL_PIECES>(Us), 1);
-            }
-            else if (pos.count<PAWN>(Us) == pos.count<ALL_PIECES>(Us))
-            {
-                // Pawns easy to stop/capture
-                int l = 0, m = 0, r = popcount(pos.pieces(Us, PAWN) & file_bb(FILE_A));
-                for (File f = FILE_A; f <= pos.max_file(); ++f)
-                {
-                    l = m;
-                    m = r;
-                    r = popcount(pos.pieces(Us, PAWN) & shift<EAST>(file_bb(f)));
-                    score -= make_score(80 - 10 * (edge_distance(f, pos.max_file()) % 2),
-                                        80 - 15 * (edge_distance(f, pos.max_file()) % 2))
-                           * m / (1 + l * r);
-                }
-            }
-            else if (pos.count<PAWN>(Them) == pos.count<ALL_PIECES>(Them))
-            {
-                // Add a bonus according to how close we are to breaking through the pawn wall
-                int      dist          = 8;
-                Bitboard breakthroughs = attackedBy[Us][ALL_PIECES]
-                                       & rank_bb(relative_rank(Us, pos.max_rank(), pos.max_rank()));
-                if (breakthroughs)
-                    dist = attackedBy[Us][QUEEN] & breakthroughs ? 0 : 1;
-                else
-                    for (File f = FILE_A; f <= pos.max_file(); ++f)
-                        dist = std::min(dist, popcount(pos.pieces(PAWN) & file_bb(f)));
-                score += make_score(70, 70) * pos.count<PAWN>(Them) / (1 + dist * dist)
-                       / (pos.pieces(Us, QUEEN) ? 2 : 4);
-            }
-        }
-    }
-
-    // Connect-n
-    if (pos.connect_n() > 0)
-    {
-        //Calculate eligible pieces for connection once.
-        //Still consider all opponent pieces as blocking.
-        Bitboard connectPiecesUs = 0;
-        for (PieceSet ps = pos.connect_piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            connectPiecesUs |= pos.pieces(pt);
-        };
-        connectPiecesUs &= pos.pieces(Us);
-
-        for (const Direction& d : pos.getConnectDirections())
-
-        {
-            // Find sufficiently large gaps
-            Bitboard b = pos.board_bb() & ~pos.pieces(Them);
-            for (int i = 1; i < pos.connect_n(); i++)
-                b &= shift(d, b);
-            // Count number of pieces per gap
-            while (b)
-            {
-                Square s = pop_lsb(b);
-                int    c = 0;
-                for (int j = 0; j < pos.connect_n(); j++)
-                    if (connectPiecesUs & (s - j * d))
-                        c++;
-                score += make_score(200, 200) * c / (pos.connect_n() - c) / (pos.connect_n() - c);
-            }
-        }
-    }
-
-    // Potential piece flips (Reversi)
-    if (pos.flip_enclosed_pieces())
-    {
-        // Stable pieces
-        if (pos.flip_enclosed_pieces() == REVERSI)
-        {
-            Bitboard edges = (FileABB | file_bb(pos.max_file()) | Rank1BB | rank_bb(pos.max_rank()))
-                           & pos.board_bb();
-            Bitboard edgePieces = pos.pieces(Us) & edges;
-            while (edgePieces)
-            {
-                Bitboard connectedEdge =
-                  attacks_bb(Us, ROOK, pop_lsb(edgePieces), ~(pos.pieces(Us) & edges)) & edges;
-                if (!more_than_one(connectedEdge & ~pos.pieces(Us)))
-                    score += make_score(300, 300);
-                else if (!(connectedEdge & ~pos.pieces()))
-                    score += make_score(200, 200);
-            }
-        }
-
-        // Unstable
-        Bitboard unstable = 0;
-        Bitboard drops    = pos.drop_region(Them, IMMOBILE_PIECE);
-        while (drops)
-        {
-            Square s = pop_lsb(drops);
-            if (pos.flip_enclosed_pieces() == REVERSI)
-            {
-                Bitboard b = attacks_bb(Them, QUEEN, s, ~pos.pieces(Us))
-                           & ~PseudoAttacks[Them][KING][s] & pos.pieces(Them);
-                while (b)
-                    unstable |= between_bb(s, pop_lsb(b));
-            }
-            else
-                unstable |= PseudoAttacks[Them][KING][s] & pos.pieces(Us);
-        }
-        score -= make_score(200, 200) * popcount(unstable);
-    }
-
-    if (T)
+    if constexpr (T)
         Trace::add(VARIANT, Us, score);
-
     return score;
 }
 
@@ -1604,7 +1368,7 @@ Value Evaluation<T>::winnable(Score score) const {
                        * bool(pos.main_promotion_pawn_type(WHITE))
                    + 12 * pos.count(BLACK, pos.main_promotion_pawn_type(BLACK))
                        * bool(pos.main_promotion_pawn_type(BLACK))
-                   + 15 * pos.count<SOLDIER>() + 9 * outflanking + 21 * pawnsOnBothFlanks
+                   + 9 * outflanking + 21 * pawnsOnBothFlanks
                    + 24 * infiltration + 51 * !pos.non_pawn_material() - 43 * almostUnwinnable
                    - 110;
     }
@@ -1693,7 +1457,7 @@ Value Evaluation<T>::winnable(Score score) const {
         // the number of pawns of the strong side reduced if pawns are on a single flank.
         else
             sf =
-              std::min(sf, 36 + 7 * (pos.count<PAWN>(strongSide) + pos.count<SOLDIER>(strongSide)))
+              std::min(sf, 36 + 7 * pos.count<PAWN>(strongSide))
               - 4 * !pawnsOnBothFlanks;
 
         // Reduce scale factor in case of pawns being on a single flank
@@ -1826,17 +1590,11 @@ Value Evaluation<T>::value() {
         goto make_v;
 
     // Main evaluation begins here
-    // For native chess pieces initialize() and pieces() write all slots used
-    // below, apart from the empty SOLDIER attacks consulted by threats().
-    if (pos.variant()->fastTrapdoor)
-        attackedBy[WHITE][SOLDIER] = attackedBy[BLACK][SOLDIER] = 0;
-    else
+    if (!pos.variant()->fastTrapdoor)
         std::memset(attackedBy, 0, sizeof(attackedBy));
     initialize<WHITE>();
     initialize<BLACK>();
 
-    // Pieces evaluated first (also populates attackedBy, attackedBy2).
-    // For unused piece types, we still need to set attack bitboard to zero.
     if (pos.variant()->fastTrapdoor)
     {
         // Specialize the existing evaluator for each piece, preserving iteration order.
@@ -1851,7 +1609,7 @@ Value Evaluation<T>::value() {
         for (PieceSet ps = pos.piece_types(); ps;)
         {
             PieceType pt = pop_lsb(ps);
-            if (pt != SHOGI_PAWN && pt != PAWN && pt != KING)
+            if (pt != PAWN && pt != KING)
                 score += pieces<WHITE>(pt) - pieces<BLACK>(pt);
         }
 

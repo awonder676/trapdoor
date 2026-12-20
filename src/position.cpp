@@ -117,9 +117,7 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
     for (Bitboard b = pos.checkers(); b;)
         os << UCI::square(pos, pop_lsb(b)) << " ";
 
-    os << "\nChased: ";
-    for (Bitboard b = pos.state()->chased; b;)
-        os << UCI::square(pos, pop_lsb(b)) << " ";
+    os << "\n";
 
     if (int(Tablebases::MaxCardinality) >= popcount(pos.pieces()) && !pos.can_castle(ANY_CASTLING))
     {
@@ -168,9 +166,15 @@ void Position::init() {
     PRNG rng(1070372);
 
     for (Color c : {WHITE, BLACK})
-        for (PieceType pt = PAWN; pt <= KING; ++pt)
+        for (int pt = 1; pt <= 63; ++pt)
             for (Square s = SQ_A1; s <= SQ_MAX; ++s)
-                Zobrist::psq[make_piece(c, pt)][s] = rng.rand<Key>();
+            {
+                Key k = rng.rand<Key>();
+                if (pt <= QUEEN)
+                    Zobrist::psq[make_piece(c, PieceType(pt))][s] = k;
+                else if (pt == 63)
+                    Zobrist::psq[make_piece(c, KING)][s] = k;
+            }
 
     for (File f = FILE_A; f <= FILE_MAX; ++f)
         Zobrist::enpassant[f] = rng.rand<Key>();
@@ -186,9 +190,15 @@ void Position::init() {
             Zobrist::checks[c][n] = rng.rand<Key>();
 
     for (Color c : {WHITE, BLACK})
-        for (PieceType pt = PAWN; pt <= KING; ++pt)
+        for (int pt = 1; pt <= 63; ++pt)
             for (int n = 0; n < SQUARE_NB; ++n)
-                Zobrist::inHand[make_piece(c, pt)][n] = rng.rand<Key>();
+            {
+                Key k = rng.rand<Key>();
+                if (pt <= QUEEN)
+                    Zobrist::inHand[make_piece(c, PieceType(pt))][n] = k;
+                else if (pt == 63)
+                    Zobrist::inHand[make_piece(c, KING)][n] = k;
+            }
 
     for (Square s = SQ_A1; s <= SQ_MAX; ++s)
         Zobrist::wall[s] = rng.rand<Key>();
@@ -423,21 +433,6 @@ Position& Position::set(
                     st->castlingKingSquare[c] = SQ_NONE;
             }
 
-            // Set gates (and skip castling rights)
-            if (gating())
-            {
-                // Only add gates for occupied squares
-                if (pieces(c) & rsq)
-                    st->gatesBB[c] |= rsq;
-                if ((token == 'K' || token == 'Q') && st->castlingKingSquare[c] != SQ_NONE)
-                    st->gatesBB[c] |= st->castlingKingSquare[c];
-                // Do not set castling rights for gates unless there are no pieces in hand,
-                // which means that the file is referring to a chess960 castling right.
-                else if (!seirawan_gating() || count_in_hand(c, ALL_PIECES) > 0
-                         || captures_to_hand())
-                    continue;
-            }
-
             // Only add castling right if both king and rook are on expected squares
             if (castling_enabled() && st->castlingKingSquare[c] != SQ_NONE
                 && (castling_rook_pieces(c) & type_of(piece_on(rsq)))
@@ -445,31 +440,10 @@ Position& Position::set(
                 set_castling_right(c, rsq);
         }
 
-        // Set castling rights for 960 gating variants
-        if (gating() && castling_enabled())
-            for (Color c : {WHITE, BLACK})
-                if ((gates(c) & pieces(castling_king_piece(c))) && !castling_rights(c)
-                    && (!seirawan_gating() || count_in_hand(c, ALL_PIECES) > 0
-                        || captures_to_hand()))
-                {
-                    Bitboard castling_rooks = gates(c) & pieces(c);
-                    while (castling_rooks)
-                    {
-                        Square s = pop_lsb(castling_rooks);
-                        if (castling_rook_pieces(c) & type_of(piece_on(s)))
-                            set_castling_right(c, s);
-                    }
-                }
-
-        // counting limit
-        if (counting_rule() && isdigit(ss.peek()))
-            ss >> st->countingLimit;
-
         // 4. En passant square.
         // Ignore if square is invalid or not on side to move relative rank 6.
-        else
-            while (((ss >> col) && (col >= 'a' && col <= 'a' + max_file()))
-                   && ((ss >> row) && (row >= '1' && row <= '1' + max_rank())))
+        while (((ss >> col) && (col >= 'a' && col <= 'a' + max_file()))
+               && ((ss >> row) && (row >= '1' && row <= '1' + max_rank())))
             {
                 Square epSquare = make_square(File(col - 'a'), Rank(row - '1'));
 #ifdef LARGEBOARDS
@@ -500,25 +474,7 @@ Position& Position::set(
 
     // Check counter for nCheck
     ss >> std::skipws >> token >> std::noskipws;
-
-    if (check_counting())
-    {
-        if (ss.peek() == '+')
-        {
-            st->checksRemaining[WHITE] = CheckCount(std::max(token - '0', 0));
-            ss >> token >> token;
-            st->checksRemaining[BLACK] = CheckCount(std::max(token - '0', 0));
-        }
-        else
-        {
-            // If check count is not provided, assume that the next check wins
-            st->checksRemaining[WHITE] = CheckCount(1);
-            st->checksRemaining[BLACK] = CheckCount(1);
-            ss.putback(token);
-        }
-    }
-    else
-        ss.putback(token);
+    ss.putback(token);
 
     // 5-6. Halfmove clock and fullmove number
     if (sfen)
@@ -553,25 +509,6 @@ Position& Position::set(
         // Convert from fullmove starting from 1 to gamePly starting from 0,
         // handle also common incorrect FEN with fullmove = 0.
         gamePly = std::max(2 * (gamePly - 1), 0) + (sideToMove == BLACK);
-    }
-
-    // counting rules
-    if (st->countingLimit && st->rule50)
-    {
-        st->countingPly = st->rule50;
-        st->rule50      = 0;
-    }
-
-    // Lichess-style counter for 3check
-    if (check_counting())
-    {
-        if (ss >> token && token == '+')
-        {
-            ss >> token;
-            st->checksRemaining[WHITE] = CheckCount(std::max(3 - (token - '0'), 0));
-            ss >> token >> token;
-            st->checksRemaining[BLACK] = CheckCount(std::max(3 - (token - '0'), 0));
-        }
     }
 
     // Fullmove and turn determine the phase even for plain, wall-free FEN.
@@ -626,10 +563,7 @@ void Position::set_check_info(StateInfo* si) const {
 
     Square ksq = count<KING>(~sideToMove) ? square<KING>(~sideToMove) : SQ_NONE;
 
-    // For unused piece types, the check squares are left uninitialized
-    si->nonSlidingRiders = 0;
-    PieceSet types = piece_types();
-    if (var->fastTrapdoor && ksq != SQ_NONE)
+    if (ksq != SQ_NONE)
     {
         // A fallen rim blocks rays like any other occupied square.
         si->checkSquares[PAWN]   = pawn_attacks_bb(~sideToMove, ksq);
@@ -638,47 +572,11 @@ void Position::set_check_info(StateInfo* si) const {
         si->checkSquares[ROOK]   = attacks_bb<ROOK>(ksq, pieces());
         si->checkSquares[QUEEN]  = si->checkSquares[BISHOP] | si->checkSquares[ROOK];
         si->checkSquares[KING]   = attacks_bb<KING>(ksq);
-        si->shak         = si->checkersBB & pieces(KNIGHT, ROOK);
-        si->bikjang      = false;
-        si->chased       = 0;
-        si->legalCapture = NO_VALUE;
-        return;
     }
-    for (PieceSet ps = types; ps;)
+    else
     {
-        PieceType pt     = pop_lsb(ps);
-        PieceType movePt = pt == KING ? king_type() : pt;
-        // Pieces can not give check to a king outside of their mobility region
-        si->checkSquares[pt] = ksq != SQ_NONE && (board_bb(sideToMove, pt) & ksq)
-                               ? attacks_bb(~sideToMove, movePt, ksq, pieces())
-                               : Bitboard(0);
-        // Unpromoted soldiers only attack forwards, i.e., can not give check from the rank of the king
-        if (pt == SOLDIER && ksq != SQ_NONE
-            && relative_rank(sideToMove, ksq, max_rank()) < var->soldierPromotionRank)
-            si->checkSquares[pt] &= PseudoAttacks[~sideToMove][SHOGI_PAWN][ksq];
-        // Collect special piece types that require slower check and evasion detection
-        if (AttackRiderTypes[movePt] & NON_SLIDING_RIDERS)
-            si->nonSlidingRiders |= pieces(pt);
-    }
-    si->shak         = si->checkersBB & (byTypeBB[KNIGHT] | byTypeBB[ROOK] | byTypeBB[BERS]);
-    si->bikjang      = var->bikjangRule && ksq != SQ_NONE
-                       ? bool(attacks_bb(sideToMove, ROOK, ksq, pieces()) & pieces(sideToMove, KING))
-                       : false;
-    si->chased       = var->chasingRule ? chased() : Bitboard(0);
-    si->legalCapture = NO_VALUE;
-    if (var->extinctionPseudoRoyal)
-    {
-        si->pseudoRoyalCandidates = 0;
-        si->pseudoRoyals          = 0;
-        for (PieceSet ps = extinction_piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            si->pseudoRoyalCandidates |= pieces(pt);
-            if (count(sideToMove, pt) <= var->extinctionPieceCount + 1)
-                si->pseudoRoyals |= pieces(sideToMove, pt);
-            if (count(~sideToMove, pt) <= var->extinctionPieceCount + 1)
-                si->pseudoRoyals |= pieces(~sideToMove, pt);
-        }
+        si->checkSquares[PAWN] = si->checkSquares[KNIGHT] = si->checkSquares[BISHOP] =
+          si->checkSquares[ROOK] = si->checkSquares[QUEEN] = si->checkSquares[KING] = 0;
     }
 }
 
@@ -769,10 +667,6 @@ void Position::set_state(StateInfo* si) const {
             if (piece_drops() || seirawan_gating())
                 si->key ^= Zobrist::hand(pc, pieceCountInHand[c][pt]);
         }
-
-    if (check_counting())
-        for (Color c : {WHITE, BLACK})
-            si->key ^= Zobrist::checks[c][si->checksRemaining[c]];
 }
 
 
@@ -794,7 +688,7 @@ Position& Position::set(const string& code, Color c, StateInfo* si) {
     string n      = std::to_string(8);
     string fenStr = sides[0] + "///////" + sides[1] + " w - - 0 10";
 
-    return set(variants.find("fairy")->second, fenStr, false, si, nullptr);
+    return set(variants.find("chess")->second, fenStr, false, si, nullptr);
 }
 
 
@@ -926,10 +820,8 @@ string Position::fen(
     if (!can_castle(ANY_CASTLING) && !(gating() && (gates(WHITE) | gates(BLACK))))
         ss << '-';
 
-    // Counting limit or ep-square
-    if (st->countingLimit)
-        ss << " " << counting_limit(countStarted) << " ";
-    else if (!ep_squares())
+    // Ep-square
+    if (!ep_squares())
         ss << " - ";
     else
     {
@@ -939,15 +831,8 @@ string Position::fen(
         ss << " ";
     }
 
-    // Check count
-    if (check_counting())
-        ss << st->checksRemaining[WHITE] << "+" << st->checksRemaining[BLACK] << " ";
-
-    // Counting ply or 50-move rule counter
-    if (st->countingLimit)
-        ss << counting_ply(countStarted);
-    else
-        ss << st->rule50;
+    // 50-move rule counter
+    ss << st->rule50;
 
     ss << " " << 1 + (gamePly - (sideToMove == BLACK)) / 2;
 
@@ -995,81 +880,21 @@ Bitboard Position::slider_blockers(Bitboard sliders, Square s, Bitboard& pinners
         }
         return blockers;
     }
-    if (var->fastAttacks)
     {
-        snipers = ((attacks_bb<ROOK>(s) & pieces(c, QUEEN, ROOK, CHANCELLOR))
-                   | (attacks_bb<BISHOP>(s) & pieces(c, QUEEN, BISHOP, ARCHBISHOP)))
+        snipers = ((attacks_bb<ROOK>(s) & pieces(c, QUEEN, ROOK))
+                   | (attacks_bb<BISHOP>(s) & pieces(c, QUEEN, BISHOP)))
                 & sliders;
         slidingSnipers = snipers;
-    }
-    else if (var->fastAttacks2)
-    {
-        snipers =
-          ((attacks_bb<ROOK>(s)
-            & (pieces(c, ROOK, QUEEN, DRAGON) | (pieces(c, LANCE) & PseudoAttacks[~c][LANCE][s])))
-           | (attacks_bb<BISHOP>(s) & pieces(c, BISHOP, QUEEN, DRAGON_HORSE)))
-          & sliders;
-        // Like the generic path, skip sliders that already attack 's' directly
-        snipers &= ~(attacks_bb<ROOK>(s, pieces()) | attacks_bb<BISHOP>(s, pieces()));
-        slidingSnipers = snipers;
-    }
-    else
-    {
-        // Only piece types with blockable attacks can be snipers
-        for (PieceSet ps = piece_types() & SniperTypes; ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            Bitboard  b =
-              sliders & (PseudoAttacks[~c][pt][s] ^ LeaperAttacks[~c][pt][s]) & pieces(c, pt);
-            if (b)
-            {
-                // Consider asymmetrical moves (e.g., horse)
-                if (AttackRiderTypes[pt] & ASYMMETRICAL_RIDERS)
-                {
-                    Bitboard asymmetricals = PseudoAttacks[~c][pt][s] & pieces(c, pt);
-                    while (asymmetricals)
-                    {
-                        Square s2 = pop_lsb(asymmetricals);
-                        if (!(attacks_from(c, pt, s2) & s))
-                            snipers |= s2;
-                    }
-                }
-                else
-                    snipers |= b & ~attacks_bb(~c, pt, s, pieces());
-                if (AttackRiderTypes[pt] & ~HOPPING_RIDERS)
-                    slidingSnipers |= snipers & pieces(pt);
-            }
-        }
-        // Diagonal rook pins in Janggi palace
-        if (diagonal_lines() & s)
-        {
-            Bitboard diags =
-              diagonal_lines() & PseudoAttacks[~c][BISHOP][s] & sliders & pieces(c, ROOK);
-            while (diags)
-            {
-                Square s2 = pop_lsb(diags);
-                if (!(attacks_from(c, ROOK, s2) & s))
-                {
-                    snipers |= s2;
-                    slidingSnipers |= s2;
-                }
-            }
-        }
     }
     Bitboard occupancy = pieces() ^ slidingSnipers;
 
     while (snipers)
     {
         Square   sniperSq = pop_lsb(snipers);
-        bool     isHopper = AttackRiderTypes[type_of(piece_on(sniperSq))] & HOPPING_RIDERS;
-        Bitboard b        = between_bb(s, sniperSq, type_of(piece_on(sniperSq)))
-                   & (isHopper ? (pieces() ^ sniperSq) : occupancy);
+        Bitboard b        = between_bb(s, sniperSq) & occupancy;
 
-        if (b && (!more_than_one(b) || (isHopper && popcount(b) == 2)))
+        if (b && !more_than_one(b))
         {
-            // Janggi cannons block each other
-            if ((pieces(JANGGI_CANNON) & sniperSq) && (pieces(JANGGI_CANNON) & b))
-                b &= pieces(JANGGI_CANNON);
             blockers |= b;
             if (b & pieces(color_of(piece_on(s))))
                 pinners |= sniperSq;
@@ -1083,215 +908,26 @@ Bitboard Position::slider_blockers(Bitboard sliders, Square s, Bitboard& pinners
 /// given square. Slider attacks use the occupied bitboard to indicate occupancy.
 
 Bitboard
-Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCannons) const {
-
-    if (var->fastTrapdoor)
-        return ((pawn_attacks_bb(~c, s) & pieces(PAWN))
-              | (attacks_bb<KNIGHT>(s) & pieces(KNIGHT))
-              | (attacks_bb<ROOK>(s, occupied) & pieces(ROOK, QUEEN))
-              | (attacks_bb<BISHOP>(s, occupied) & pieces(BISHOP, QUEEN))
-              | (attacks_bb<KING>(s) & pieces(KING))) & pieces(c);
-
-    // Use a faster version for variants with moderate rule variations
-    if (var->fastAttacks)
-    {
-        return (pawn_attacks_bb(~c, s) & pieces(c, PAWN))
-             | (attacks_bb<KNIGHT>(s) & pieces(c, KNIGHT, ARCHBISHOP, CHANCELLOR))
-             | (attacks_bb<ROOK>(s, occupied) & pieces(c, ROOK, QUEEN, CHANCELLOR))
-             | (attacks_bb<BISHOP>(s, occupied) & pieces(c, BISHOP, QUEEN, ARCHBISHOP))
-             | (attacks_bb<KING>(s) & pieces(c, KING, COMMONER));
-    }
-
-    // Use a faster version for selected fairy pieces
-    if (var->fastAttacks2)
-    {
-        return (pawn_attacks_bb(~c, s) & pieces(c, PAWN, BREAKTHROUGH_PIECE, GOLD))
-             | (attacks_bb<KNIGHT>(s) & pieces(c, KNIGHT))
-             | (attacks_bb<ROOK>(s, occupied)
-                & (pieces(c, ROOK, QUEEN, DRAGON)
-                   | (pieces(c, LANCE) & PseudoAttacks[~c][LANCE][s])))
-             | (attacks_bb<BISHOP>(s, occupied) & pieces(c, BISHOP, QUEEN, DRAGON_HORSE))
-             | (attacks_bb<KING>(s) & pieces(c, KING, COMMONER))
-             | (attacks_bb<FERS>(s) & pieces(c, FERS, DRAGON, SILVER))
-             | (attacks_bb<WAZIR>(s) & pieces(c, WAZIR, DRAGON_HORSE, GOLD))
-             | (LeaperAttacks[~c][SHOGI_KNIGHT][s] & pieces(c, SHOGI_KNIGHT))
-             | (LeaperAttacks[~c][SHOGI_PAWN][s] & pieces(c, SHOGI_PAWN, SILVER));
-    }
-
-    // Use a faster version for xiangqi pieces
-    if (var->fastAttacksXiangqi)
-    {
-        Bitboard b = (attacks_bb<ROOK>(s, occupied) & pieces(c, ROOK))
-                   | ((rider_attacks_bb<RIDER_CANNON_H>(s, occupied)
-                       | rider_attacks_bb<RIDER_CANNON_V>(s, occupied))
-                      & pieces(c, CANNON))
-                   | (LeaperAttacks[~c][SOLDIER][s] & pieces(c, SOLDIER));
-        if (board_bb(c, KING) & s)
-            b |= LeaperAttacks[~c][WAZIR][s] & pieces(c, KING);
-        if (board_bb(c, FERS) & s)
-            b |= LeaperAttacks[~c][FERS][s] & pieces(c, FERS);
-        if ((board_bb(c, ELEPHANT) & s) && (PseudoAttacks[~c][ELEPHANT][s] & pieces(c, ELEPHANT)))
-            b |= rider_attacks_bb<RIDER_ELEPHANT>(s, occupied) & pieces(c, ELEPHANT);
-        // The horse is asymmetric, so test each candidate horse from its own square
-        Bitboard horses = PseudoAttacks[~c][HORSE][s] & pieces(c, HORSE);
-        while (horses)
-        {
-            Square s2 = pop_lsb(horses);
-            if (rider_attacks_bb<RIDER_HORSE>(s2, occupied) & s)
-                b |= s2;
-        }
-        // Unpromoted soldiers
-        if (b & pieces(SOLDIER) && relative_rank(c, s, max_rank()) < var->soldierPromotionRank)
-            b ^= b & pieces(SOLDIER) & ~PseudoAttacks[~c][SHOGI_PAWN][s];
-        return b;
-    }
-
-    // Use a faster version for janggi pieces
-    if (var->fastAttacksJanggi)
-    {
-        Bitboard b = (attacks_bb<ROOK>(s, occupied) & pieces(c, ROOK))
-                   | (LeaperAttacks[~c][SOLDIER][s] & pieces(c, SOLDIER));
-        // Cannons can not jump over or capture cannons
-        if (PseudoAttacks[WHITE][ROOK][s] & pieces(c, JANGGI_CANNON))
-        {
-            Bitboard occupiedNoCannons = occupied & ~janggiCannons;
-            b |= ((rider_attacks_bb<RIDER_CANNON_H>(s, occupied)
-                   & rider_attacks_bb<RIDER_CANNON_H>(s, occupiedNoCannons))
-                  | (rider_attacks_bb<RIDER_CANNON_V>(s, occupied)
-                     & rider_attacks_bb<RIDER_CANNON_V>(s, occupiedNoCannons)))
-               & pieces(c, JANGGI_CANNON);
-        }
-        if (board_bb(c, KING) & s)
-            b |= LeaperAttacks[~c][WAZIR][s] & pieces(c, KING);
-        if (board_bb(c, WAZIR) & s)
-            b |= LeaperAttacks[~c][WAZIR][s] & pieces(c, WAZIR);
-        // Horses and elephants are asymmetric, so test each candidate from its own square
-        Bitboard horses = PseudoAttacks[~c][HORSE][s] & pieces(c, HORSE);
-        while (horses)
-        {
-            Square s2 = pop_lsb(horses);
-            if (rider_attacks_bb<RIDER_HORSE>(s2, occupied) & s)
-                b |= s2;
-        }
-        Bitboard elephants = PseudoAttacks[~c][JANGGI_ELEPHANT][s] & pieces(c, JANGGI_ELEPHANT);
-        while (elephants)
-        {
-            Square s2 = pop_lsb(elephants);
-            if (rider_attacks_bb<RIDER_JANGGI_ELEPHANT>(s2, occupied) & s)
-                b |= s2;
-        }
-        // Palace moves
-        if (diagonal_lines() & s)
-        {
-            Bitboard diags = (attacks_bb(~c, FERS, s, occupied) & pieces(c, KING, WAZIR))
-                           | (attacks_bb(~c, PAWN, s, occupied) & pieces(c, SOLDIER))
-                           | (rider_attacks_bb<RIDER_BISHOP>(s, occupied) & pieces(c, ROOK))
-                           | (rider_attacks_bb<RIDER_CANNON_DIAG>(s, occupied)
-                              & rider_attacks_bb<RIDER_CANNON_DIAG>(s, occupied & ~janggiCannons)
-                              & pieces(c, JANGGI_CANNON));
-            b |= diags & diagonal_lines();
-        }
-        // Unpromoted soldiers
-        if (b & pieces(SOLDIER) && relative_rank(c, s, max_rank()) < var->soldierPromotionRank)
-            b ^= b & pieces(SOLDIER) & ~PseudoAttacks[~c][SHOGI_PAWN][s];
-        return b;
-    }
-
-    Bitboard b = 0;
-    for (PieceSet ps = piece_types(); ps;)
-    {
-        PieceType pt = pop_lsb(ps);
-        if (board_bb(c, pt) & s)
-        {
-            PieceType move_pt = pt == KING ? king_type() : pt;
-            // Consider asymmetrical moves (e.g., horse)
-            if (AttackRiderTypes[move_pt] & ASYMMETRICAL_RIDERS)
-            {
-                Bitboard asymmetricals = PseudoAttacks[~c][move_pt][s] & pieces(c, pt);
-                while (asymmetricals)
-                {
-                    Square s2 = pop_lsb(asymmetricals);
-                    if (attacks_bb(c, move_pt, s2, occupied) & s)
-                        b |= s2;
-                }
-            }
-            else if (pt == JANGGI_CANNON)
-                b |= attacks_bb(~c, move_pt, s, occupied)
-                   & attacks_bb(~c, move_pt, s, occupied & ~janggiCannons)
-                   & pieces(c, JANGGI_CANNON);
-            else
-                b |= attacks_bb(~c, move_pt, s, occupied) & pieces(c, pt);
-        }
-    }
-
-    // Janggi palace moves
-    if (diagonal_lines() & s)
-    {
-        Bitboard diags = 0;
-        if (king_type() == WAZIR)
-            diags |= attacks_bb(~c, FERS, s, occupied) & pieces(c, KING);
-        diags |= attacks_bb(~c, FERS, s, occupied) & pieces(c, WAZIR);
-        diags |= attacks_bb(~c, PAWN, s, occupied) & pieces(c, SOLDIER);
-        diags |= rider_attacks_bb<RIDER_BISHOP>(s, occupied) & pieces(c, ROOK);
-        diags |= rider_attacks_bb<RIDER_CANNON_DIAG>(s, occupied)
-               & rider_attacks_bb<RIDER_CANNON_DIAG>(s, occupied & ~janggiCannons)
-               & pieces(c, JANGGI_CANNON);
-        b |= diags & diagonal_lines();
-    }
-
-    // Unpromoted soldiers
-    if (b & pieces(SOLDIER) && relative_rank(c, s, max_rank()) < var->soldierPromotionRank)
-        b ^= b & pieces(SOLDIER) & ~PseudoAttacks[~c][SHOGI_PAWN][s];
-
-    return b;
+Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard) const {
+    return ((pawn_attacks_bb(~c, s) & pieces(PAWN))
+          | (attacks_bb<KNIGHT>(s) & pieces(KNIGHT))
+          | (attacks_bb<ROOK>(s, occupied) & pieces(ROOK, QUEEN))
+          | (attacks_bb<BISHOP>(s, occupied) & pieces(BISHOP, QUEEN))
+          | (attacks_bb<KING>(s) & pieces(KING))) & pieces(c);
 }
 
 
 Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
-    if (var->fastTrapdoor)
-        return (pawn_attacks_bb(BLACK, s) & pieces(WHITE, PAWN))
-             | (pawn_attacks_bb(WHITE, s) & pieces(BLACK, PAWN))
-             | (attacks_bb<KNIGHT>(s) & pieces(KNIGHT))
-             | (attacks_bb<ROOK>(s, occupied) & pieces(ROOK, QUEEN))
-             | (attacks_bb<BISHOP>(s, occupied) & pieces(BISHOP, QUEEN))
-             | (attacks_bb<KING>(s) & pieces(KING));
-
-    return attackers_to(s, occupied, WHITE) | attackers_to(s, occupied, BLACK);
+    return (pawn_attacks_bb(BLACK, s) & pieces(WHITE, PAWN))
+         | (pawn_attacks_bb(WHITE, s) & pieces(BLACK, PAWN))
+         | (attacks_bb<KNIGHT>(s) & pieces(KNIGHT))
+         | (attacks_bb<ROOK>(s, occupied) & pieces(ROOK, QUEEN))
+         | (attacks_bb<BISHOP>(s, occupied) & pieces(BISHOP, QUEEN))
+         | (attacks_bb<KING>(s) & pieces(KING));
 }
 
-/// Position::checked_pseudo_royals computes a bitboard of
-/// all pseudo-royal pieces of a particular color that are in check
-Bitboard Position::checked_pseudo_royals(Color c) const {
-    assert(extinction_pseudo_royal());
-    Bitboard checked            = 0;
-    Bitboard pseudoRoyals       = st->pseudoRoyals & pieces(c);
-    Bitboard pseudoRoyalsTheirs = st->pseudoRoyals & pieces(~c);
-    while (pseudoRoyals)
-    {
-        Square sr = pop_lsb(pseudoRoyals);
-        // skip if capturing this piece would blast any of the attacker's pseudo-royal pieces
-        if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-            && attackers_to(sr, ~c))
-            checked |= sr;
-    }
-    // Look for duple check
-    if (var->dupleCheck)
-    {
-        Bitboard allAttacked           = 0;
-        Bitboard pseudoRoyalCandidates = st->pseudoRoyalCandidates & pieces(c);
-        while (pseudoRoyalCandidates)
-        {
-            Square sr = pop_lsb(pseudoRoyalCandidates);
-            if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                && attackers_to(sr, ~c))
-                allAttacked |= sr;
-            else
-                // If at least one isn't attacked, it is not a duple check
-                return checked;
-        }
-        checked |= allAttacked;
-    }
-    return checked;
+Bitboard Position::checked_pseudo_royals(Color) const {
+    return 0;
 }
 
 
@@ -1380,106 +1016,6 @@ bool Position::legal_general(Move m) const {
                 return false;
     }
 
-    // Check for attacks to pseudo-royal pieces
-    if (var->extinctionPseudoRoyal)
-    {
-        Square   kto      = to;
-        Bitboard occupied = (type_of(m) != DROP ? pieces() ^ from : pieces());
-        if (walling_rule() == DUCK)
-            occupied ^= st->wallSquares;
-        if (walling() || is_gating(m))
-            occupied |= gating_square(m);
-        if (type_of(m) == CASTLING)
-        {
-            // After castling, the rook and king final positions are the same in
-            // Chess960 as they would be in standard chess.
-            kto = make_square(to > from ? castling_kingside_file() : castling_queenside_file(),
-                              castling_rank(us));
-            Direction step = kto > from ? EAST : WEST;
-            Square    rto  = kto - (to > from ? EAST : WEST);
-            // Pseudo-royal king
-            if (st->pseudoRoyals & from)
-                // Loop over squares between the king and its final position
-                // Ensure to include the initial square if from == kto
-                for (Square s = from; from != kto ? s != kto : s == from; s += step)
-                    if (!(blast_on_capture()
-                          && (attacks_bb<KING>(s) & st->pseudoRoyals & pieces(~sideToMove)))
-                        && attackers_to(s, occupied, ~us))
-                        return false;
-            // Move the rook
-            occupied ^= to | rto;
-        }
-        occupied |= kto;
-        if (type_of(m) == EN_PASSANT)
-            occupied &= ~square_bb(capture_square(kto));
-        if (capture(m) && blast_on_capture())
-            occupied &=
-              ~((attacks_bb<KING>(kto) & ((pieces(WHITE) | pieces(BLACK)) ^ pieces(PAWN))) | kto);
-        // Petrifying a pseudo-royal piece is illegal
-        if (capture(m) && (var->petrifyOnCaptureTypes & type_of(moved_piece(m)))
-            && (st->pseudoRoyals & from))
-            return false;
-        Bitboard pseudoRoyals = st->pseudoRoyals & pieces(sideToMove);
-        // Add dropped pseudo-royal
-        if (type_of(m) == DROP && (extinction_piece_types() & type_of(moved_piece(m))))
-            pseudoRoyals |= square_bb(to);
-        Bitboard pseudoRoyalsTheirs = st->pseudoRoyals & pieces(~sideToMove);
-        if (is_ok(from) && (pseudoRoyals & from))
-            pseudoRoyals ^= square_bb(from) ^ kto;
-        // Piece type after promotion/demotion (for shogi-style promotions as well)
-        PieceType newType = type_of(m) == PROMOTION ? promotion_type(m)
-                          : type_of(m) == PIECE_PROMOTION
-                            ? promoted_piece_type(type_of(moved_piece(m)))
-                          : type_of(m) == PIECE_DEMOTION ? type_of(unpromoted_piece_on(from))
-                                                         : NO_PIECE_TYPE;
-        if (newType != NO_PIECE_TYPE && (extinction_piece_types() & newType))
-        {
-            if (count(sideToMove, newType) > extinction_piece_count())
-                // increase in count leads to loss of pseudo-royalty
-                pseudoRoyals &= ~pieces(sideToMove, newType);
-            else
-                // promoted piece is pseudo-royal
-                pseudoRoyals |= kto;
-        }
-        // Self-explosions are illegal
-        if (pseudoRoyals & ~occupied)
-            return false;
-        // Petrifiable pseudo-royals can't capture
-        Bitboard attackerCandidatesTheirs = occupied & ~square_bb(kto);
-        for (PieceSet ps = var->petrifyOnCaptureTypes & extinction_piece_types(); ps;)
-            attackerCandidatesTheirs &= ~pieces(~us, pop_lsb(ps));
-        // Check for legality unless we capture a pseudo-royal piece
-        if (!(pseudoRoyalsTheirs & ~occupied))
-            while (pseudoRoyals)
-            {
-                Square sr = pop_lsb(pseudoRoyals);
-                // Touching pseudo-royal pieces are immune
-                if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                    && (attackers_to(sr, occupied, ~us) & attackerCandidatesTheirs))
-                    return false;
-            }
-        // Look for duple check
-        if (var->dupleCheck)
-        {
-            Bitboard pseudoRoyalCandidates = st->pseudoRoyalCandidates & pieces(sideToMove);
-            if (is_ok(from) && (pseudoRoyalCandidates & from))
-                pseudoRoyalCandidates ^= square_bb(from) ^ kto;
-            if (newType != NO_PIECE_TYPE && (extinction_piece_types() & newType))
-                pseudoRoyalCandidates |= kto;
-            bool allCheck = bool(pseudoRoyalCandidates);
-            while (allCheck && pseudoRoyalCandidates)
-            {
-                Square sr = pop_lsb(pseudoRoyalCandidates);
-                // Touching pseudo-royal pieces are immune
-                if (!(!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                      && (attackers_to(sr, occupied, ~us) & attackerCandidatesTheirs)))
-                    allCheck = false;
-            }
-            if (allCheck)
-                return false;
-        }
-    }
-
     // mutuallyImmuneTypes (diplomacy in Atomar)-- In no-check Atomic, kings can be beside each other, but in Atomar, this prevents them from actually taking.
     // Generalized to allow a custom set of pieces that can't capture a piece of the same type.
     if (capture(m) && (mutually_immune_types() & type_of(moved_piece(m)))
@@ -1542,11 +1078,8 @@ bool Position::legal_general(Move m) const {
     if (walling() && (!var->wallOrMove || from == to))
         occupied |= gating_square(m);
 
-    // Flying general rule and bikjang
-    // In case of bikjang passing is always allowed, even when in check
-    if (st->bikjang && is_pass(m))
-        return true;
-    if ((var->flyingGeneral && count<KING>(us)) || st->bikjang)
+    // Flying general rule
+    if (var->flyingGeneral && count<KING>(us))
     {
         Square s = type_of(moved_piece(m)) == KING ? to : square<KING>(us);
         if (attacks_bb(~us, ROOK, s, occupied) & pieces(~us, KING) & ~square_bb(to))
@@ -1572,14 +1105,8 @@ bool Position::legal_general(Move m) const {
         && (type_of(m) == DROP || !(blockers_for_king(us) & from)))
         return true;
 
-    Bitboard janggiCannons = pieces(JANGGI_CANNON);
-    if (type_of(moved_piece(m)) == JANGGI_CANNON)
-        janggiCannons = (type_of(m) == DROP ? janggiCannons : janggiCannons ^ from) | to;
-    else if (janggiCannons & to)
-        janggiCannons ^= to;
-
     // A non-king move is legal if the king is not under attack after the move.
-    return !(attackers_to(square<KING>(us), occupied, ~us, janggiCannons) & ~SquareBB[to]);
+    return !(attackers_to(square<KING>(us), occupied, ~us) & ~SquareBB[to]);
 }
 
 
@@ -1683,10 +1210,6 @@ bool Position::pseudo_legal(const Move m) const {
                & to))
         return false;
 
-    // Janggi cannon
-    if (type_of(pc) == JANGGI_CANNON && (pieces(JANGGI_CANNON) & (between_bb(from, to) | to)))
-        return false;
-
     // Evasions generator already takes care to avoid some kind of illegal moves
     // and legal() relies on this. We therefore have to take care that the same
     // kind of moves are filtered out here.
@@ -1732,12 +1255,7 @@ bool Position::gives_check_general(Move m) const {
     if (!count<KING>(~sideToMove))
         return false;
 
-    Bitboard occupied      = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
-    Bitboard janggiCannons = pieces(JANGGI_CANNON);
-    if (type_of(moved_piece(m)) == JANGGI_CANNON)
-        janggiCannons = (type_of(m) == DROP ? janggiCannons : janggiCannons ^ from) | to;
-    else if (janggiCannons & to)
-        janggiCannons ^= to;
+    Bitboard occupied = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
 
     // Is there a direct check? Pieces can not attack outside of their mobility region.
     if (type_of(m) != PROMOTION && type_of(m) != PIECE_PROMOTION && type_of(m) != PIECE_DEMOTION
@@ -1746,19 +1264,7 @@ bool Position::gives_check_general(Move m) const {
         && (board_bb(sideToMove, type_of(moved_piece(m))) & square<KING>(~sideToMove)))
     {
         PieceType pt = type_of(moved_piece(m));
-        if (pt == JANGGI_CANNON)
-        {
-            if (attacks_bb(sideToMove, pt, to, occupied)
-                & attacks_bb(sideToMove, pt, to, occupied & ~janggiCannons)
-                & square<KING>(~sideToMove))
-                return true;
-        }
-        else if (AttackRiderTypes[pt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
-        {
-            if (attacks_bb(sideToMove, pt, to, occupied) & square<KING>(~sideToMove))
-                return true;
-        }
-        else if (check_squares(pt) & to)
+        if (check_squares(pt) & to)
             return true;
     }
 
@@ -1774,9 +1280,8 @@ bool Position::gives_check_general(Move m) const {
     }
 
     // Is there a discovered check?
-    if (((type_of(m) != DROP && (blockers_for_king(~sideToMove) & from))
-         || (non_sliding_riders() & pieces(sideToMove)))
-        && attackers_to(square<KING>(~sideToMove), occupied, sideToMove, janggiCannons) & occupied)
+    if ((type_of(m) != DROP && (blockers_for_king(~sideToMove) & from))
+        && (attackers_to(square<KING>(~sideToMove), occupied, sideToMove) & occupied))
         return true;
 
     // Is there a check by gated pieces?
@@ -1788,24 +1293,6 @@ bool Position::gives_check_general(Move m) const {
     // Petrified piece can't give check
     if ((var->petrifyOnCaptureTypes & type_of(moved_piece(m))) && capture(m))
         return false;
-
-    // Is there a check by special diagonal moves?
-    if (more_than_one(diagonal_lines() & (to | square<KING>(~sideToMove))))
-    {
-        PieceType pt       = type_of(moved_piece(m));
-        PieceType diagType = pt == WAZIR   ? FERS
-                           : pt == SOLDIER ? PAWN
-                           : pt == ROOK    ? BISHOP
-                                           : NO_PIECE_TYPE;
-        if (diagType
-            && (attacks_bb(sideToMove, diagType, to, occupied) & square<KING>(~sideToMove)))
-            return true;
-        else if (pt == JANGGI_CANNON
-                 && (rider_attacks_bb<RIDER_CANNON_DIAG>(to, occupied)
-                     & rider_attacks_bb<RIDER_CANNON_DIAG>(to, occupied & ~janggiCannons)
-                     & square<KING>(~sideToMove)))
-            return true;
-    }
 
     switch (type_of(m))
     {
@@ -1882,7 +1369,6 @@ void Position::drop_rim(bool incremental) {
                  ^ Zobrist::castling[NO_CASTLING];
         st->pawnKey ^= Zobrist::trapdoor[0] ^ Zobrist::trapdoor[1];
     }
-    st->promotedBycatch = promotedPieces & TrapdoorRim;
     st->rimBycatch = var->fastTrapdoor ? TrapdoorRim & (pieces(WHITE) | pieces(BLACK))
                                       : TrapdoorRim;
     for (Bitboard b = st->rimBycatch; b;)
@@ -1962,8 +1448,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     ++gamePly;
     ++st->rule50;
     ++st->pliesFromNull;
-    if (st->countingLimit)
-        ++st->countingPly;
 
     Color  us       = sideToMove;
     Color  them     = ~us;
@@ -1977,9 +1461,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                || (is_pass(m) && (pass(us) || var->wallOrMove)));
         captured = NO_PIECE;
     }
-    st->capturedpromoted        = is_promoted(to);
-    st->unpromotedCapturedPiece = captured ? unpromoted_piece_on(to) : NO_PIECE;
-    st->pass                    = is_pass(m);
 
     assert(color_of(pc) == us);
     assert(captured == NO_PIECE || color_of(captured) == (type_of(m) != CASTLING ? them : us));
@@ -2039,13 +1520,8 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
             }
         }
         st->capturedPiece = captured;
-        st->flippedPieces = 0;
         goto finish_move;
     }
-
-    if (check_counting() && givesCheck)
-        k ^= Zobrist::checks[us][st->checksRemaining[us]]
-           ^ Zobrist::checks[us][--(st->checksRemaining[us])];
 
     if (type_of(m) == CASTLING)
     {
@@ -2159,51 +1635,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
             st->castlingRights &= ~(~us & (kingSide ? KING_SIDE : QUEEN_SIDE));
         }
         k ^= Zobrist::castling[st->castlingRights];
-    }
-
-    // Flip enclosed pieces
-    st->flippedPieces = 0;
-    if (flip_enclosed_pieces() && !is_pass(m))
-    {
-        // Find end of rows to be flipped
-        if (flip_enclosed_pieces() == REVERSI)
-        {
-            Bitboard b =
-              attacks_bb(us, QUEEN, to, ~pieces(~us)) & ~PseudoAttacks[us][KING][to] & pieces(us);
-            while (b)
-                st->flippedPieces |= between_bb(pop_lsb(b), to) ^ to;
-        }
-        else
-        {
-            assert((flip_enclosed_pieces() == ATAXX) || (flip_enclosed_pieces() == QUADWRANGLE));
-            if ((flip_enclosed_pieces() == ATAXX)
-                || (flip_enclosed_pieces() == QUADWRANGLE
-                    && (PseudoAttacks[us][KING][to] & pieces(us) || type_of(m) == NORMAL)))
-            {
-                st->flippedPieces = PseudoAttacks[us][KING][to] & pieces(~us);
-            }
-        }
-
-        // Flip pieces
-        Bitboard to_flip = st->flippedPieces;
-        while (to_flip)
-        {
-            Square s         = pop_lsb(to_flip);
-            Piece  flipped   = piece_on(s);
-            Piece  resulting = ~flipped;
-
-            // remove opponent's piece
-            remove_piece(s);
-            k ^= Zobrist::psq[flipped][s];
-            st->materialKey ^= Zobrist::psq[flipped][pieceCount[flipped]];
-            st->nonPawnMaterial[them] -= PieceValue[MG][flipped];
-
-            // add our piece
-            put_piece(resulting, s);
-            k ^= Zobrist::psq[resulting][s];
-            st->materialKey ^= Zobrist::psq[resulting][pieceCount[resulting] - 1];
-            st->nonPawnMaterial[us] += PieceValue[MG][resulting];
-        }
     }
 
     // Move the piece. The tricky Chess960 castling is handled earlier
@@ -2348,121 +1779,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     // Set capture piece
     st->capturedPiece = captured;
 
-    // Add gating piece
-    if (is_gating(m))
-    {
-        Square gate         = gating_square(m);
-        Piece  gating_piece = make_piece(us, gating_type(m));
-
-        put_piece(gating_piece, gate);
-        if (!free_drops())
-        {
-            int n = pieceCountInHand[us][gating_type(m)];
-            k ^= Zobrist::hand(gating_piece, n) ^ Zobrist::hand(gating_piece, n - 1);
-        }
-        remove_from_hand(gating_piece);
-
-        st->gatesBB[us] ^= gate;
-        k ^= Zobrist::psq[gating_piece][gate];
-        st->materialKey ^= Zobrist::psq[gating_piece][pieceCount[gating_piece] - 1];
-        st->nonPawnMaterial[us] += PieceValue[MG][gating_piece];
-    }
-
-    // Remove gates
-    if (gating())
-    {
-        if (is_ok(from) && (gates(us) & from))
-            st->gatesBB[us] ^= from;
-        if (type_of(m) == CASTLING && (gates(us) & to_sq(m)))
-            st->gatesBB[us] ^= to_sq(m);
-        if (gates(them) & to)
-            st->gatesBB[them] ^= to;
-        if (seirawan_gating() && count_in_hand(us, ALL_PIECES) == 0 && !captures_to_hand())
-            st->gatesBB[us] = 0;
-    }
-
-    // Remove king leaping right when aimed by a rook
-    if (cambodian_moves() && type_of(pc) == ROOK
-        && (square<KING>(them) & gates(them) & attacks_bb<ROOK>(to)))
-        st->gatesBB[them] ^= square<KING>(them);
-
-
-    // Remove the blast pieces
-    if (captured && (blast_on_capture() || var->petrifyOnCaptureTypes))
-    {
-        std::memset(st->unpromotedBycatch, 0, sizeof(st->unpromotedBycatch));
-        st->demotedBycatch = st->promotedBycatch = 0;
-        Bitboard blastImmune                     = 0;
-        for (PieceSet ps = blast_immune_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            blastImmune |= pieces(pt);
-        };
-        Bitboard blast =
-          blast_on_capture()
-            ? ((attacks_bb<KING>(to) & ((pieces(WHITE) | pieces(BLACK)) ^ pieces(PAWN))) | to)
-                & (pieces() ^ blastImmune)
-          : var->petrifyOnCaptureTypes & type_of(pc) ? square_bb(to)
-                                                     : Bitboard(0);
-        while (blast)
-        {
-            Square bsq = pop_lsb(blast);
-            Piece  bpc = piece_on(bsq);
-            Color  bc  = color_of(bpc);
-            if (type_of(bpc) != PAWN)
-                st->nonPawnMaterial[bc] -= PieceValue[MG][bpc];
-
-            // Update board and piece lists
-            // In order to not have to store the values of both board and unpromotedBoard,
-            // demote promoted pieces, but keep promoted pawns as promoted,
-            // and store demotion/promotion bitboards to disambiguate the piece state
-            bool  capturedPromoted     = is_promoted(bsq);
-            Piece unpromotedCaptured   = unpromoted_piece_on(bsq);
-            st->unpromotedBycatch[bsq] = unpromotedCaptured ? unpromotedCaptured : bpc;
-            if (unpromotedCaptured)
-                st->demotedBycatch |= bsq;
-            else if (capturedPromoted)
-                st->promotedBycatch |= bsq;
-            remove_piece(bsq);
-            board[bsq] = NO_PIECE;
-            if (captures_to_hand())
-            {
-                Piece pieceToHand = !capturedPromoted || drop_loop() ? ~bpc
-                                  : unpromotedCaptured               ? ~unpromotedCaptured
-                                                       : make_piece(~color_of(bpc), PAWN);
-                add_to_hand(pieceToHand);
-                if (!free_drops())
-                {
-                    int n = pieceCountInHand[color_of(pieceToHand)][type_of(pieceToHand)];
-                    k ^= Zobrist::hand(pieceToHand, n - 1) ^ Zobrist::hand(pieceToHand, n);
-                }
-            }
-
-            // Update material hash key
-            k ^= Zobrist::psq[bpc][bsq];
-            st->materialKey ^= Zobrist::psq[bpc][pieceCount[bpc]];
-            if (type_of(bpc) == PAWN)
-                st->pawnKey ^= Zobrist::psq[bpc][bsq];
-
-            // Update castling rights if needed
-            if (st->castlingRights && castlingRightsMask[bsq])
-            {
-                k ^= Zobrist::castling[st->castlingRights];
-                st->castlingRights &= ~castlingRightsMask[bsq];
-                k ^= Zobrist::castling[st->castlingRights];
-            }
-
-            // Make a wall square where the piece was
-            if (bsq == to ? bool(var->petrifyOnCaptureTypes & type_of(bpc))
-                          : var->petrifyBlastPieces)
-            {
-                st->wallSquares |= bsq;
-                byTypeBB[ALL_PIECES] |= bsq;
-                k ^= Zobrist::wall[bsq];
-            }
-        }
-    }
-
     // Add gated wall square
     // if wallOrMove, only actually place the wall if they gave up their move
     if (walling() && (!var->wallOrMove || (from == to)))
@@ -2513,26 +1829,6 @@ finish_move:
     assert(givesCheck == bool(st->checkersBB));
 
     sideToMove = ~sideToMove;
-
-    if (counting_rule())
-    {
-        if (counting_rule() != ASEAN_COUNTING && type_of(captured) == PAWN
-            && count<ALL_PIECES>(~sideToMove) == 1 && !count<PAWN>() && count_limit(~sideToMove))
-        {
-            st->countingLimit = 2 * count_limit(~sideToMove);
-            st->countingPly   = 2 * count<ALL_PIECES>() - 1;
-        }
-
-        if ((!st->countingLimit
-             || ((captured || type_of(m) == PROMOTION) && count<ALL_PIECES>(sideToMove) == 1))
-            && count_limit(sideToMove))
-        {
-            st->countingLimit = 2 * count_limit(sideToMove);
-            st->countingPly = counting_rule() == ASEAN_COUNTING || count<ALL_PIECES>(sideToMove) > 1
-                              ? 0
-                              : 2 * count<ALL_PIECES>();
-        }
-    }
 
     // Update king attacks used for fast check detection
     set_check_info(st);
@@ -2595,7 +1891,7 @@ void Position::undo_move(Move m) {
         {
             Square s = pop_lsb(b);
             if (Piece fallen = rimSaved[s])
-                put_piece(fallen, s, st->promotedBycatch & s);
+                put_piece(fallen, s);
         }
         pc = piece_on(to);
     }
@@ -2604,50 +1900,11 @@ void Position::undo_move(Move m) {
     {
         move_piece(to, from);
         if (st->capturedPiece)
-            put_piece(st->capturedPiece, to, st->capturedpromoted, st->unpromotedCapturedPiece);
+            put_piece(st->capturedPiece, to);
         st = st->previous;
         --gamePly;
         assert(pos_is_ok());
         return;
-    }
-
-    // Add the blast pieces
-    if (st->capturedPiece && (blast_on_capture() || var->petrifyOnCaptureTypes))
-    {
-        Bitboard blast = attacks_bb<KING>(to) | to;
-        while (blast)
-        {
-            Square bsq           = pop_lsb(blast);
-            Piece  unpromotedBpc = st->unpromotedBycatch[bsq];
-            Piece  bpc =
-              st->demotedBycatch & bsq
-                 ? make_piece(color_of(unpromotedBpc), promoted_piece_type(type_of(unpromotedBpc)))
-                 : unpromotedBpc;
-            bool isPromoted = (st->promotedBycatch | st->demotedBycatch) & bsq;
-
-            // Update board and piece lists
-            if (bpc)
-            {
-                put_piece(bpc, bsq, isPromoted,
-                          st->demotedBycatch & bsq ? unpromotedBpc : NO_PIECE);
-                if (captures_to_hand())
-                    remove_from_hand(!drop_loop() && (st->promotedBycatch & bsq)
-                                       ? make_piece(~color_of(unpromotedBpc), PAWN)
-                                       : ~unpromotedBpc);
-            }
-        }
-        // Reset piece since it exploded itself
-        pc = piece_on(to);
-    }
-
-    // Remove gated piece
-    if (is_gating(m))
-    {
-        Piece gating_piece = make_piece(us, gating_type(m));
-        remove_piece(gating_square(m));
-        board[gating_square(m)] = NO_PIECE;
-        add_to_hand(gating_piece);
-        st->gatesBB[us] |= gating_square(m);
     }
 
     if (type_of(m) == PROMOTION)
@@ -2701,28 +1958,7 @@ void Position::undo_move(Move m) {
                 assert(piece_on(capsq) == NO_PIECE);
             }
 
-            put_piece(st->capturedPiece, capsq, st->capturedpromoted,
-                      st->unpromotedCapturedPiece);  // Restore the captured piece
-            if (captures_to_hand())
-                remove_from_hand(
-                  !drop_loop() && st->capturedpromoted
-                    ? (st->unpromotedCapturedPiece
-                         ? ~st->unpromotedCapturedPiece
-                         : make_piece(~color_of(st->capturedPiece), main_promotion_pawn_type(us)))
-                    : ~st->capturedPiece);
-        }
-    }
-
-    if (flip_enclosed_pieces())
-    {
-        // Flip pieces
-        Bitboard to_flip = st->flippedPieces;
-        while (to_flip)
-        {
-            Square s         = pop_lsb(to_flip);
-            Piece  resulting = ~piece_on(s);
-            remove_piece(s);
-            put_piece(resulting, s);
+            put_piece(st->capturedPiece, capsq);  // Restore the captured piece
         }
     }
 
@@ -2953,8 +2189,7 @@ bool Position::see_ge(Move m, Value threshold) const {
         return extinction_value() < VALUE_ZERO;
 
     // Do not evaluate SEE if value would be unreliable
-    if (endgame_eval() == EG_EVAL_MISERE || must_capture() || !checking_permitted() || is_gating(m)
-        || count<CLOBBER_PIECE>() == count<ALL_PIECES>())
+    if (endgame_eval() == EG_EVAL_MISERE || must_capture() || !checking_permitted() || is_gating(m))
         return VALUE_ZERO >= threshold;
 
     int swap = PieceValue[MG][piece_on(to)] - threshold;
@@ -2983,11 +2218,6 @@ bool Position::see_ge(Move m, Value threshold) const {
         if (attackers & pieces(~stm, KING))
             attackers |= attacks_bb(~stm, ROOK, to, occupied & ~pieces(ROOK)) & pieces(stm, KING);
     }
-
-    // Janggi cannons can not capture each other
-    if (type_of(moved_piece(m)) == JANGGI_CANNON
-        && !(attackers & pieces(~stm) & ~pieces(JANGGI_CANNON)))
-        attackers &= ~pieces(~stm, JANGGI_CANNON);
 
     while (true)
     {
@@ -3112,105 +2342,33 @@ bool Position::is_optional_game_end(Value& result, int ply, int countStarted) co
     }
 
     // n-fold repetition
-    // Without a previous occurrence of the current position (see st->repetition)
-    // only the Janggi move repetition rule can end the game.
-    if (n_fold_rule() && (st->repetition || var->moveRepetitionIllegal))
+    if (n_fold_rule() && st->repetition)
     {
         int end = captures_to_hand() ? st->pliesFromNull : std::min(st->rule50, st->pliesFromNull);
 
         if (end >= 4)
         {
-            StateInfo* stp     = st->previous->previous;
-            int        cnt     = 0;
-            bool perpetualThem = var->perpetualCheckIllegal && st->checkersBB && stp->checkersBB;
-            bool perpetualUs =
-              var->perpetualCheckIllegal && st->previous->checkersBB && stp->previous->checkersBB;
-            Bitboard chaseThem = undo_move_board(st->chased, st->previous->move) & stp->chased;
-            Bitboard chaseUs =
-              undo_move_board(st->previous->chased, stp->move) & stp->previous->chased;
-            int moveRepetition = var->moveRepetitionIllegal && type_of(st->move) == NORMAL
-                                  && !st->previous->checkersBB && !stp->previous->checkersBB
-                                  && (board_bb(~side_to_move(), type_of(piece_on(to_sq(st->move))))
-                                      & board_bb(side_to_move(), KING))
-                                 ? (stp->move == reverse_move(st->move) ? 2
-                                    : is_pass(stp->move)                ? 1
-                                                                        : 0)
-                                 : 0;
+            StateInfo* stp = st->previous->previous;
+            int        cnt = 0;
 
             for (int i = 4; i <= end; i += 2)
             {
-                // Janggi repetition rule
-                if (moveRepetition > 0)
-                {
-                    if (i + 1 <= end && stp->previous->previous->previous->checkersBB)
-                        moveRepetition = 0;
-                    else if (moveRepetition < 4)
-                    {
-                        if (stp->previous->previous->move
-                            == reverse_move((moveRepetition == 1 ? st : stp)->move))
-                            moveRepetition++;
-                        else
-                            moveRepetition = 0;
-                    }
-                    else
-                    {
-                        assert(moveRepetition == 4);
-                        if (!stp->previous->previous->capturedPiece
-                            && from_sq(stp->move) == to_sq(stp->previous->previous->move))
-                        {
-                            result = VALUE_MATE;
-                            return true;
-                        }
-                        else
-                            moveRepetition = 0;
-                    }
-                }
-                // Chased pieces are empty when there is no previous move
-                if (i != st->pliesFromNull)
-                    chaseThem = undo_move_board(chaseThem, stp->previous->move)
-                              & stp->previous->previous->chased;
                 stp = stp->previous->previous;
-                perpetualThem &= bool(stp->checkersBB);
 
                 // Return a draw score if a position repeats once earlier but strictly
                 // after the root, or repeats twice before or at the root.
-                if (stp->key == st->key
-                    && ++cnt + 1 >= (ply > i && !moveRepetition && !chaseUs && !chaseThem
-                                         && !perpetualUs && !perpetualThem
-                                       ? 2
-                                       : n_fold_rule()))
+                if (stp->key == st->key && ++cnt + 1 >= (ply > i ? 2 : n_fold_rule()))
                 {
                     result = convert_mate_value(
-                      (perpetualThem || perpetualUs)                   ? (!perpetualUs     ? VALUE_MATE
-                                                                          : !perpetualThem ? -VALUE_MATE
-                                                                                           : VALUE_DRAW)
-                      : (chaseThem || chaseUs)                         ? (!chaseUs     ? VALUE_MATE
-                                                                          : !chaseThem ? -VALUE_MATE
-                                                                                       : VALUE_DRAW)
-                      : var->nFoldValueAbsolute && sideToMove == BLACK ? -var->nFoldValue
-                                                                       : var->nFoldValue,
+                      var->nFoldValueAbsolute && sideToMove == BLACK ? -var->nFoldValue
+                                                                     : var->nFoldValue,
                       ply);
                     if (result == VALUE_DRAW && var->materialCounting)
                         result = convert_mate_value(material_counting_result(), ply);
                     return true;
                 }
-
-                if (i + 1 <= end)
-                {
-                    perpetualUs &= bool(stp->previous->checkersBB);
-                    chaseUs = undo_move_board(chaseUs, stp->move) & stp->previous->chased;
-                }
             }
         }
-    }
-
-    // counting rules
-    if (counting_rule() && st->countingLimit
-        && counting_ply(countStarted) > counting_limit(countStarted)
-        && (!checkers() || MoveList<LEGAL>(*this).size()))
-    {
-        result = VALUE_DRAW;
-        return true;
     }
 
     // sittuyin stalemate due to optional promotion (3.9 c.7)
@@ -3312,8 +2470,7 @@ bool Position::is_immediate_game_end(Value& result, int ply) const {
     }
 
     // Extinction
-    // Extinction does not apply for pseudo-royal pieces, because they can not be captured
-    if (extinction_value() != VALUE_NONE && (!var->extinctionPseudoRoyal || blast_on_capture()))
+    if (extinction_value() != VALUE_NONE)
     {
         for (Color c : {~sideToMove, sideToMove})
             for (PieceSet ps = extinction_piece_types(); ps;)
@@ -3513,11 +2670,8 @@ bool Position::is_immediate_game_end(Value& result, int ply) const {
         }
     }
 
-    // Check for bikjang rule (Janggi), double passing, or board running full
-    if ((st->pliesFromNull > 0
-         && ((st->bikjang && st->previous->bikjang)
-             || ((st->pass && st->previous->pass) && !var->wallOrMove)))
-        || (var->adjudicateFullBoard && !(~pieces() & board_bb())))
+    // Check for board running full
+    if (var->adjudicateFullBoard && !(~pieces() & board_bb()))
     {
         result =
           var->materialCounting ? convert_mate_value(material_counting_result(), ply) : VALUE_DRAW;
@@ -3550,142 +2704,7 @@ bool Position::is_immediate_game_end(Value& result, int ply) const {
 
 // Position::chased() tests whether the last move was a chase.
 
-Bitboard Position::chased() const {
-    Bitboard b = 0;
-    if (st->move == MOVE_NONE)
-        return b;
-
-    Bitboard pins = blockers_for_king(sideToMove);
-    if (var->flyingGeneral)
-    {
-        Bitboard kingFilePieces = file_bb(file_of(square<KING>(~sideToMove))) & pieces(sideToMove);
-        if ((kingFilePieces & pieces(sideToMove, KING))
-            && !more_than_one(kingFilePieces & ~pieces(KING)))
-            pins |= kingFilePieces & ~pieces(KING);
-    }
-    auto addChased = [&](Square attackerSq, PieceType attackerType, Bitboard attacks) {
-        if (attacks & ~b)
-        {
-            // Exclude attacks on unpromoted soldiers and checks
-            attacks &= ~(pieces(sideToMove, KING, SOLDIER) ^ promoted_soldiers(sideToMove));
-            // Attacks against stronger pieces
-            if (attackerType == HORSE || attackerType == CANNON)
-                b |= attacks & pieces(sideToMove, ROOK);
-            if (attackerType == ELEPHANT || attackerType == FERS)
-                b |= attacks & pieces(sideToMove, ROOK, CANNON, HORSE);
-            // Exclude mutual/symmetric attacks
-            // Exceptions:
-            // - asymmetric pieces ("impaired horse")
-            // - pins
-            if (attackerType == HORSE && (PseudoAttacks[WHITE][FERS][attackerSq] & pieces()))
-            {
-                Bitboard horses = attacks & pieces(sideToMove, attackerType);
-                while (horses)
-                {
-                    Square s = pop_lsb(horses);
-                    if (attacks_bb(sideToMove, attackerType, s, pieces()) & attackerSq)
-                        attacks ^= s;
-                }
-            }
-            else
-                attacks &= ~pieces(sideToMove, attackerType) | pins;
-            // Attacks against potentially unprotected pieces
-            while (attacks)
-            {
-                Square   s     = pop_lsb(attacks);
-                Bitboard roots = attackers_to(s, pieces() ^ attackerSq, sideToMove) & ~pins;
-                if (!roots
-                    || (var->flyingGeneral && roots == pieces(sideToMove, KING)
-                        && (attacks_bb(sideToMove, ROOK, square<KING>(~sideToMove),
-                                       pieces() ^ attackerSq)
-                            & s)))
-                    b |= s;
-            }
-        }
-    };
-
-    // Direct attacks
-    // Drops have no origin square, so all their attacks are new and there are no
-    // discovered attacks from a vacated square.
-    bool      drop       = type_of(st->move) == DROP;
-    Square    from       = from_sq(st->move);
-    Square    to         = to_sq(st->move);
-    PieceType movedPiece = type_of(piece_on(to));
-    if (movedPiece != KING && movedPiece != SOLDIER)
-    {
-        Bitboard directAttacks = attacks_from(~sideToMove, movedPiece, to) & pieces(sideToMove);
-        // Only new attacks count. This avoids expensive comparison of previous and new attacks.
-        if (!drop && (movedPiece == ROOK || movedPiece == CANNON))
-            directAttacks &= ~line_bb(from, to);
-        addChased(to, movedPiece, directAttacks);
-    }
-
-    // Discovered attacks
-    Bitboard discoveryCandidates = PseudoAttacks[WHITE][ROOK][to] & pieces(~sideToMove, CANNON);
-    if (!drop)
-        discoveryCandidates |=
-          (PseudoAttacks[WHITE][WAZIR][from] & pieces(~sideToMove, HORSE))
-          | (PseudoAttacks[WHITE][FERS][from] & pieces(~sideToMove, ELEPHANT))
-          | (PseudoAttacks[WHITE][ROOK][from] & pieces(~sideToMove, CANNON, ROOK));
-    Bitboard previousOccupied = captured_piece() ? pieces() : pieces() ^ to;
-    if (!drop)
-        previousOccupied ^= from;
-    while (discoveryCandidates)
-    {
-        Square    s              = pop_lsb(discoveryCandidates);
-        PieceType discoveryPiece = type_of(piece_on(s));
-        Bitboard  discoveries    = pieces(sideToMove)
-                             & attacks_bb(~sideToMove, discoveryPiece, s, pieces())
-                             & ~attacks_bb(~sideToMove, discoveryPiece, s, previousOccupied);
-        addChased(s, discoveryPiece, discoveries);
-    }
-
-    // Changes in real roots and discovered checks
-    if (st->pliesFromNull > 0)
-    {
-        // Fake roots
-        Bitboard newPins = st->blockersForKing[sideToMove]
-                         & ~st->previous->blockersForKing[sideToMove] & pieces(sideToMove);
-        while (newPins)
-        {
-            Square    s           = pop_lsb(newPins);
-            PieceType pinnedPiece = type_of(piece_on(s));
-            Bitboard  fakeRooted =
-              pieces(sideToMove)
-              & ~(pieces(sideToMove, KING, SOLDIER) ^ promoted_soldiers(sideToMove))
-              & attacks_bb(sideToMove, pinnedPiece, s, pieces());
-            while (fakeRooted)
-            {
-                Square s2 = pop_lsb(fakeRooted);
-                if (attackers_to(s2, ~sideToMove) & ~blockers_for_king(~sideToMove))
-                    b |= s2;
-            }
-        }
-        // Discovered checks
-        Bitboard newDiscoverers = st->blockersForKing[sideToMove]
-                                & ~st->previous->blockersForKing[sideToMove] & pieces(~sideToMove);
-        while (newDiscoverers)
-        {
-            Square    s              = pop_lsb(newDiscoverers);
-            PieceType discoveryPiece = type_of(piece_on(s));
-            Bitboard  discoveryAttacks =
-              attacks_from(~sideToMove, discoveryPiece, s) & pieces(sideToMove);
-            // Include all captures except where the king can pseudo-legally recapture
-            b |= discoveryAttacks & ~attacks_from(sideToMove, KING, square<KING>(sideToMove));
-            // Include captures where king can not legally recapture
-            discoveryAttacks &= attacks_from(sideToMove, KING, square<KING>(sideToMove));
-            while (discoveryAttacks)
-            {
-                Square s2 = pop_lsb(discoveryAttacks);
-                if (attackers_to(s2, pieces() ^ s ^ square<KING>(sideToMove), ~sideToMove)
-                    & ~square_bb(s))
-                    b |= s2;
-            }
-        }
-    }
-
-    return b;
-}
+Bitboard Position::chased() const { return 0; }
 
 // Position::has_repeated() tests whether there has been at least one repetition
 // of positions since the last capture or pawn move.
@@ -3756,73 +2775,7 @@ bool Position::has_game_cycle(int ply) const {
 
 /// Position::count_limit() returns the counting limit in full moves.
 
-int Position::count_limit(Color sideToCount) const {
-
-    assert(counting_rule());
-
-    switch (counting_rule())
-    {
-    case MAKRUK_COUNTING :
-        // No counting for side to move
-        if (count<PAWN>() || count<ALL_PIECES>(~sideToCount) == 1)
-            return 0;
-        // Board's honor rule
-        if (count<ALL_PIECES>(sideToCount) > 1)
-            return 64;
-        // Pieces' honor rule
-        if (count<ROOK>(~sideToCount) > 1)
-            return 8;
-        if (count<ROOK>(~sideToCount) == 1)
-            return 16;
-        if (count<KHON>(~sideToCount) > 1)
-            return 22;
-        if (count<KNIGHT>(~sideToCount) > 1)
-            return 32;
-        if (count<KHON>(~sideToCount) == 1)
-            return 44;
-
-        return 64;
-
-    case CAMBODIAN_COUNTING :
-        // No counting for side to move
-        if (count<ALL_PIECES>(sideToCount) > 3 || count<ALL_PIECES>(~sideToCount) == 1)
-            return 0;
-        // Board's honor rule
-        if (count<ALL_PIECES>(sideToCount) > 1)
-            return 63;
-        // Pieces' honor rule
-        if (count<PAWN>())
-            return 0;
-        if (count<ROOK>(~sideToCount) > 1)
-            return 7;
-        if (count<ROOK>(~sideToCount) == 1)
-            return 15;
-        if (count<KHON>(~sideToCount) > 1)
-            return 21;
-        if (count<KNIGHT>(~sideToCount) > 1)
-            return 31;
-        if (count<KHON>(~sideToCount) == 1)
-            return 43;
-
-        return 63;
-
-    case ASEAN_COUNTING :
-        if (count<PAWN>() || count<ALL_PIECES>(sideToCount) > 1)
-            return 0;
-        if (count<ROOK>(~sideToCount))
-            return 16;
-        if (count<KHON>(~sideToCount))
-            return 44;
-        if (count<KNIGHT>(~sideToCount))
-            return 64;
-
-        return 0;
-
-    default :
-        assert(false);
-        return 0;
-    }
-}
+int Position::count_limit(Color) const { return 0; }
 
 
 /// Position::flip() flips position with the white and black sides reversed. This

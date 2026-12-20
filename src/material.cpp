@@ -74,16 +74,13 @@ Endgame<KPsK>   ScaleKPsK[]   = {Endgame<KPsK>(WHITE), Endgame<KPsK>(BLACK)};
 Endgame<KPKP>   ScaleKPKP[]   = {Endgame<KPKP>(WHITE), Endgame<KPKP>(BLACK)};
 
 // Helper used to detect a given material distribution
-bool is_KFsPsK(const Position& pos, Color us) {
-    return (pos.promotion_piece_types(us) == piece_set(FERS)) && !more_than_one(pos.pieces(~us))
-        && (pos.count<FERS>(us) || pos.count<PAWN>(us))
-        && !(pos.count<ALL_PIECES>(us) - pos.count<FERS>(us) - pos.count<PAWN>(us)
-             - pos.count<KING>(us));
+bool is_KFsPsK(const Position&, Color) {
+    return false;
 }
 
 bool is_KXK(const Position& pos, Color us) {
     return !more_than_one(pos.pieces(~us))
-        && pos.non_pawn_material(us) >= std::min(RookValueMg, 2 * SilverValueMg);
+        && pos.non_pawn_material(us) >= RookValueMg;
 }
 
 bool is_KXK_atomic(const Position& pos, Color us) {

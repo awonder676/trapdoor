@@ -887,8 +887,6 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
             {
                 int penalty = -stat_bonus(depth);
                 thisThread->mainHistory[us][from_to(ttMove)] << penalty;
-                if (pos.walling())
-                    thisThread->gateHistory[us][gating_square(ttMove)] << penalty;
                 update_continuation_histories(ss, pos.moved_piece(ttMove), to_sq(ttMove), penalty);
             }
         }
@@ -1091,8 +1089,7 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     {
         assert(probCutBeta < VALUE_INFINITE);
 
-        MovePicker mp(pos, ttMove, probCutBeta - ss->staticEval, &thisThread->gateHistory,
-                      &captureHistory);
+        MovePicker mp(pos, ttMove, probCutBeta - ss->staticEval, &captureHistory);
         int        probCutCount = 0;
         bool       ttPv         = ss->ttPv;
         ss->ttPv                = false;
@@ -1160,7 +1157,7 @@ moves_loop:  // When in check, search starts from here
 
     Move countermove = thisThread->counterMoves[pos.piece_on(prevSq)][prevSq];
 
-    MovePicker mp(pos, ttMove, depth, &thisThread->mainHistory, &thisThread->gateHistory,
+    MovePicker mp(pos, ttMove, depth, &thisThread->mainHistory,
                   &thisThread->lowPlyHistory, &captureHistory, contHist, countermove, ss->killers,
                   ss->ply);
 
@@ -1409,7 +1406,6 @@ moves_loop:  // When in check, search starts from here
                     r++;
 
                 ss->statScore = thisThread->mainHistory[us][from_to(move)]
-                              + thisThread->gateHistory[us][gating_square(move)] * 2
                               + (*contHist[0])[history_slot(movedPiece)][to_sq(move)]
                               + (*contHist[1])[history_slot(movedPiece)][to_sq(move)]
                               + (*contHist[3])[history_slot(movedPiece)][to_sq(move)] - 4923;
@@ -1729,7 +1725,7 @@ Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth) {
     // to search the moves. Because the depth is <= 0 here, only captures,
     // queen promotions, and other checks (only if depth >= DEPTH_QS_CHECKS)
     // will be generated.
-    MovePicker mp(pos, ttMove, depth, &thisThread->mainHistory, &thisThread->gateHistory,
+    MovePicker mp(pos, ttMove, depth, &thisThread->mainHistory,
                   &thisThread->captureHistory, contHist, to_sq((ss - 1)->currentMove));
 
     // Loop through the moves until no moves remain or a beta cutoff occurs
@@ -1931,10 +1927,7 @@ void update_all_stats(const Position& pos,
         // Decrease stats for all non-best quiet moves
         for (int i = 0; i < quietCount; ++i)
         {
-            if (!(pos.walling() && from_to(quietsSearched[i]) == from_to(bestMove)))
-                thisThread->mainHistory[us][from_to(quietsSearched[i])] << -bonus2;
-            if (pos.walling())
-                thisThread->gateHistory[us][gating_square(quietsSearched[i])] << -bonus2;
+            thisThread->mainHistory[us][from_to(quietsSearched[i])] << -bonus2;
             update_continuation_histories(ss, pos.moved_piece(quietsSearched[i]),
                                           to_sq(quietsSearched[i]), -bonus2);
         }
@@ -1943,8 +1936,6 @@ void update_all_stats(const Position& pos,
     {
         // Increase stats for the best move in case it was a capture move
         captureHistory[moved_piece][to_sq(bestMove)][captured] << bonus1;
-        if (pos.walling())
-            thisThread->gateHistory[us][gating_square(bestMove)] << bonus1;
     }
 
     // Extra penalty for a quiet early move that was not a TT move or
@@ -1959,10 +1950,7 @@ void update_all_stats(const Position& pos,
     {
         moved_piece = pos.moved_piece(capturesSearched[i]);
         captured    = type_of(pos.piece_on(to_sq(capturesSearched[i])));
-        if (!(pos.walling() && from_to(capturesSearched[i]) == from_to(bestMove)))
-            captureHistory[moved_piece][to_sq(capturesSearched[i])][captured] << -bonus1;
-        if (pos.walling())
-            thisThread->gateHistory[us][gating_square(capturesSearched[i])] << -bonus1;
+        captureHistory[moved_piece][to_sq(capturesSearched[i])][captured] << -bonus1;
     }
 }
 
@@ -1997,8 +1985,6 @@ void update_quiet_stats(const Position& pos, Stack* ss, Move move, int bonus, in
     Color   us         = pos.side_to_move();
     Thread* thisThread = pos.this_thread();
     thisThread->mainHistory[us][from_to(move)] << bonus;
-    if (pos.walling())
-        thisThread->gateHistory[us][gating_square(move)] << bonus;
     update_continuation_histories(ss, pos.moved_piece(move), to_sq(move), bonus);
 
     // Penalty for reversed move in case of moved piece not being a pawn

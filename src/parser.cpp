@@ -288,8 +288,7 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     // piece types
     for (PieceType pt = PAWN; pt <= KING; ++pt)
     {
-        if (pt == CUSTOM_PIECES_ROYAL)
-            // reserved custom royal/king slot
+        if (pt == 6)
             continue;
 
         // piece char
@@ -307,33 +306,9 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
                               << std::endl;
                 v->remove_piece(pt);
             }
-            // betza
-            if (is_custom(pt))
+            if (pt == KING)
             {
-                if (keyValue->second.size() > 1)
-                {
-                    v->customPiece[pt - CUSTOM_PIECES] = keyValue->second.substr(2);
-                    // Is there an en passant flag in the Betza notation?
-                    if (v->customPiece[pt - CUSTOM_PIECES].find('e') != std::string::npos)
-                    {
-                        v->enPassantTypes[WHITE] |= piece_set(pt);
-                        v->enPassantTypes[BLACK] |= piece_set(pt);
-                    }
-                }
-                else if (DoCheck)
-                    std::cerr << name << " - Missing Betza move notation" << std::endl;
-            }
-            else if (pt == KING)
-            {
-                if (keyValue->second.size() > 1)
-                {
-                    // custom royal piece
-                    v->customPiece[CUSTOM_PIECES_ROYAL - CUSTOM_PIECES] =
-                      keyValue->second.substr(2);
-                    v->kingType = CUSTOM_PIECES_ROYAL;
-                }
-                else
-                    v->kingType = KING;
+                v->kingType = KING;
             }
         }
         // mobility region

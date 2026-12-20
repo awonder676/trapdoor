@@ -446,7 +446,7 @@ enum Value : int {
     EndgameLimit = 3915
 };
 
-constexpr int PIECE_TYPE_BITS = 6;  // PIECE_TYPE_NB = pow(2, PIECE_TYPE_BITS)
+constexpr int PIECE_TYPE_BITS = 3;  // PIECE_TYPE_NB = pow(2, PIECE_TYPE_BITS)
 
 enum PieceType {
     NO_PIECE_TYPE,
@@ -455,61 +455,12 @@ enum PieceType {
     BISHOP,
     ROOK,
     QUEEN,
-    FERS,
-    MET = FERS,
-    ALFIL,
-    FERS_ALFIL,
-    SILVER,
-    KHON = SILVER,
-    AIWOK,
-    BERS,
-    DRAGON = BERS,
-    ARCHBISHOP,
-    CHANCELLOR,
-    AMAZON,
-    KNIBIS,
-    BISKNI,
-    KNIROO,
-    ROOKNI,
-    SHOGI_PAWN,
-    LANCE,
-    SHOGI_KNIGHT,
-    GOLD,
-    DRAGON_HORSE,
-    CLOBBER_PIECE,
-    BREAKTHROUGH_PIECE,
-    IMMOBILE_PIECE,
-    CANNON,
-    JANGGI_CANNON,
-    SOLDIER,
-    HORSE,
-    ELEPHANT,
-    JANGGI_ELEPHANT,
-    BANNER,
-    WAZIR,
-    COMMONER,
-    CENTAUR,
-
-    CUSTOM_PIECE_1,
-    CUSTOM_PIECE_2,
-    CUSTOM_PIECE_3,
-    CUSTOM_PIECE_4,
-    CUSTOM_PIECE_5,
-    CUSTOM_PIECE_6,
-    CUSTOM_PIECE_7,
-    CUSTOM_PIECE_8,
 
     PIECE_TYPE_NB = 1 << PIECE_TYPE_BITS,
     KING          = PIECE_TYPE_NB - 1,
 
     // Aliases
-    CUSTOM_PIECES       = CUSTOM_PIECE_1,
-    CUSTOM_PIECES_END   = KING - 1,
-    CUSTOM_PIECES_ROYAL = CUSTOM_PIECES_END,
-    CUSTOM_PIECES_NB    = CUSTOM_PIECES_END - CUSTOM_PIECES + 1,
-    FAIRY_PIECES        = QUEEN + 1,
-    FAIRY_PIECES_END    = CUSTOM_PIECES - 1,
-    ALL_PIECES          = 0,
+    ALL_PIECES = 0,
 };
 static_assert(KING < PIECE_TYPE_NB, "KING exceeds PIECE_TYPE_NB.");
 static_assert(PIECE_TYPE_BITS <= 6, "PIECE_TYPE uses more than 6 bit");
@@ -539,18 +490,6 @@ enum PieceSet : uint64_t {
     NO_PIECE_SET = 0,
     CHESS_PIECES = (1ULL << PAWN) | (1ULL << KNIGHT) | (1ULL << BISHOP) | (1ULL << ROOK)
                  | (1ULL << QUEEN) | (1ULL << KING),
-    COMMON_FAIRY_PIECES =
-      (1ULL << IMMOBILE_PIECE) | (1ULL << COMMONER) | (1ULL << ARCHBISHOP) | (1ULL << CHANCELLOR),
-    SHOGI_PIECES = (1ULL << SHOGI_PAWN) | (1ULL << GOLD) | (1ULL << SILVER) | (1ULL << SHOGI_KNIGHT)
-                 | (1ULL << LANCE) | (1ULL << BISHOP) | (1ULL << ROOK) | (1ULL << DRAGON)
-                 | (1ULL << DRAGON_HORSE) | (1ULL << KING),
-    COMMON_STEP_PIECES =
-      (1ULL << COMMONER) | (1ULL << FERS) | (1ULL << WAZIR) | (1ULL << BREAKTHROUGH_PIECE),
-    XIANGQI_PIECES = (1ULL << ROOK) | (1ULL << CANNON) | (1ULL << HORSE) | (1ULL << ELEPHANT)
-                   | (1ULL << FERS) | (1ULL << SOLDIER) | (1ULL << KING),
-    JANGGI_PIECES = (1ULL << ROOK) | (1ULL << JANGGI_CANNON) | (1ULL << HORSE)
-                  | (1ULL << JANGGI_ELEPHANT) | (1ULL << WAZIR) | (1ULL << SOLDIER)
-                  | (1ULL << KING),
 };
 
 enum RiderType : int {
@@ -1141,7 +1080,7 @@ constexpr PieceType in_hand_piece_type(Move m) {
                      & (PIECE_TYPE_NB - 1));
 }
 
-inline bool is_custom(PieceType pt) { return pt >= CUSTOM_PIECES && pt <= CUSTOM_PIECES_END; }
+inline bool is_custom(PieceType) { return false; }
 
 inline bool is_ok(Move m) {
     return from_sq(m) != to_sq(m) || type_of(m) == PROMOTION

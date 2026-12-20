@@ -192,48 +192,15 @@ PieceInfo* janggi_elephant_piece() {
 }
 }
 
-void PieceMap::init(const Variant* v) {
+void PieceMap::init(const Variant*) {
     clear_all();
     add(PAWN, from_betza("fmWfceF", "pawn"));
     add(KNIGHT, from_betza("N", "knight"));
     add(BISHOP, from_betza("B", "bishop"));
     add(ROOK, from_betza("R", "rook"));
     add(QUEEN, from_betza("Q", "queen"));
-    add(FERS, from_betza("F", "fers"));
-    add(ALFIL, from_betza("A", "alfil"));
-    add(FERS_ALFIL, from_betza("FA", "fersAlfil"));
-    add(SILVER, from_betza("FfW", "silver"));
-    add(AIWOK, from_betza("RNF", "aiwok"));
-    add(BERS, from_betza("RF", "bers"));
-    add(ARCHBISHOP, from_betza("BN", "archbishop"));
-    add(CHANCELLOR, from_betza("RN", "chancellor"));
-    add(AMAZON, from_betza("QN", "amazon"));
-    add(KNIBIS, from_betza("mNcB", "knibis"));
-    add(BISKNI, from_betza("mBcN", "biskni"));
-    add(KNIROO, from_betza("mNcR", "kniroo"));
-    add(ROOKNI, from_betza("mRcN", "rookni"));
-    add(SHOGI_PAWN, from_betza("fW", "shogiPawn"));
-    add(LANCE, from_betza("fR", "lance"));
-    add(SHOGI_KNIGHT, from_betza("fN", "shogiKnight"));
-    add(GOLD, from_betza("WfF", "gold"));
-    add(DRAGON_HORSE, from_betza("BW", "dragonHorse"));
-    add(CLOBBER_PIECE, from_betza("cW", "clobber"));
-    add(BREAKTHROUGH_PIECE, from_betza("fmWfF", "breakthrough"));
-    add(IMMOBILE_PIECE, from_betza("", "immobile"));
-    add(CANNON, from_betza("mRcpR", "cannon"));
-    add(JANGGI_CANNON, from_betza("pR", "janggiCannon"));
-    add(SOLDIER, from_betza("fsW", "soldier"));
-    add(HORSE, from_betza("nN", "horse"));
-    add(ELEPHANT, from_betza("nA", "elephant"));
-    add(JANGGI_ELEPHANT, janggi_elephant_piece());
-    add(BANNER, from_betza("RcpRnN", "banner"));
-    add(WAZIR, from_betza("W", "wazir"));
-    add(COMMONER, from_betza("K", "commoner"));
-    add(CENTAUR, from_betza("KN", "centaur"));
+    add(PieceType(6), from_betza("", "unused"));
     add(KING, from_betza("K", "king"));
-    // Add custom pieces
-    for (PieceType pt = CUSTOM_PIECES; pt <= CUSTOM_PIECES_END; ++pt)
-        add(pt, from_betza(v != nullptr ? v->customPiece[pt - CUSTOM_PIECES] : "", ""));
 }
 
 void PieceMap::add(PieceType pt, const PieceInfo* p) {

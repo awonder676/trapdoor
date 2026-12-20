@@ -512,14 +512,6 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
                     moveList = make_move_and_gating<SPECIAL>(pos, moveList, Us, from, pop_lsb(b));
             }
 
-            Bitboard b = pos.pieces(Us, FERS) & pos.gates(Us);
-            while (b)
-            {
-                Square from = pop_lsb(b);
-                Square to   = from + 2 * (Us == WHITE ? NORTH : SOUTH);
-                if (is_ok(to) && (target & to & ~pos.pieces()))
-                    moveList = make_move_and_gating<SPECIAL>(pos, moveList, Us, from, to);
-            }
         }
 
         // Workaround for passing: Execute a non-move with any piece

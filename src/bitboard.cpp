@@ -255,7 +255,10 @@ void Bitboards::init_pieces() {
 
     for (PieceType pt = PAWN; pt <= KING; ++pt)
     {
-        const PieceInfo* pi = pieceMap.find(pt)->second;
+        auto it = pieceMap.find(pt);
+        if (it == pieceMap.end())
+            continue;
+        const PieceInfo* pi = it->second;
 
         // Detect rider types
         for (auto modality : {MODALITY_QUIET, MODALITY_CAPTURE})

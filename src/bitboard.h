@@ -321,14 +321,8 @@ inline Bitboard between_bb(Square s1, Square s2) {
     return BetweenBB[s1][s2];
 }
 
-inline Bitboard between_bb(Square s1, Square s2, PieceType pt) {
-    if (pt == HORSE)
-        return PseudoAttacks[WHITE][WAZIR][s2] & PseudoAttacks[WHITE][FERS][s1];
-    else if (pt == JANGGI_ELEPHANT)
-        return (PseudoAttacks[WHITE][WAZIR][s2] & PseudoAttacks[WHITE][ALFIL][s1])
-             | (PseudoAttacks[WHITE][KNIGHT][s2] & PseudoAttacks[WHITE][FERS][s1]);
-    else
-        return between_bb(s1, s2);
+inline Bitboard between_bb(Square s1, Square s2, PieceType) {
+    return between_bb(s1, s2);
 }
 
 
@@ -762,7 +756,7 @@ inline PieceType lsb(PieceSet ps) {
 
 inline PieceType msb(PieceSet ps) {
     assert(ps);
-    return PieceType((PIECE_TYPE_NB - 1) ^ __builtin_clzll(ps));
+    return PieceType(63 ^ __builtin_clzll(ps));
 }
 
 #elif defined(_MSC_VER)  // MSVC

@@ -97,26 +97,8 @@ inline bool multi_tandem(Bitboard b) {
     return tandems >= 2;
 }
 
-inline std::string piece_to_thai_char(Piece pc, bool promoted) {
-    switch (type_of(pc))
-    {
-    case KING :
-        return "ข";
-    case KHON :
-        return "ค";
-    case FERS :
-        return promoted ? "ง" : "ม็";
-    case KNIGHT :
-        return "ม";
-    case ROOK :
-        return "ร";
-    case PAWN :
-        return "บ";
-    case AIWOK :
-        return "ว";
-    default :
-        return "X";
-    }
+inline std::string piece_to_thai_char(Piece, bool) {
+    return "X";
 }
 
 inline std::string piece(const Position& pos, Move m, Notation n) {
@@ -408,9 +390,8 @@ inline bool has_insufficient_material(Color c, const Position& pos) {
     }
 
     // Determine checkmating potential of present pieces
-    constexpr PieceSet MAJOR_PIECES = piece_set(ROOK) | QUEEN | ARCHBISHOP | CHANCELLOR | SILVER
-                                    | GOLD | COMMONER | CENTAUR | AMAZON | BERS;
-    constexpr PieceSet COLORBOUND_PIECES = piece_set(BISHOP) | FERS | FERS_ALFIL | ALFIL | ELEPHANT;
+    constexpr PieceSet MAJOR_PIECES      = piece_set(ROOK) | QUEEN;
+    constexpr PieceSet COLORBOUND_PIECES = piece_set(BISHOP);
     Bitboard           restricted        = pos.pieces(KING);
     Bitboard           colorbound        = 0;
     for (PieceSet ps = pos.piece_types(); ps;)

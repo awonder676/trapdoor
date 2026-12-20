@@ -88,39 +88,6 @@ void init() {
     add<KQKR>("KQKR");
     add<KNNKP>("KNNKP");
 
-    // Fairy piece endgames
-    add<KNSK>("KNSK");
-    add<KNFK>("KNFK");
-    add<KNSFKR>("KNSFKR");
-    add<KSFK>("KSFK");
-    add<KSFKF>("KSFKF");
-    add<KRKS>("KRKS");
-    add<KCKR>("KCKR");
-    add<KAKR>("KAKR");
-
-    // Anti
-    add<RK, EG_EVAL_ANTI>("RvM");
-    add<KN, EG_EVAL_ANTI>("MvN");
-    add<NN, EG_EVAL_ANTI>("NvN");
-
-    // Atomic
-    add<KPK, EG_EVAL_ATOMIC>("MPvM");
-    add<KNK, EG_EVAL_ATOMIC>("MNvM");
-    add<KBK, EG_EVAL_ATOMIC>("MBvM");
-    add<KRK, EG_EVAL_ATOMIC>("MRvM");
-    add<KQK, EG_EVAL_ATOMIC>("MQvM");
-    add<KNNK, EG_EVAL_ATOMIC>("MNNvM");
-
-    // Duck
-    add<KBK, EG_EVAL_DUCK>("MBvM");
-    add<KNK, EG_EVAL_DUCK>("MNvM");
-    add<KPK, EG_EVAL_DUCK>("MPvM");
-
-    // Racing kings
-    add<KQK, EG_EVAL_RK>("KQK");
-    add<KRK, EG_EVAL_RK>("KRK");
-    add<KK, EG_EVAL_RK>("KK");
-
     add<KRPKB>("KRPKB");
     add<KBPKB>("KBPKB");
     add<KBPKN>("KBPKN");
@@ -153,13 +120,7 @@ Value Endgame<KXK>::operator()(const Position& pos) const {
     if (pos.count<QUEEN>(strongSide) || pos.count<ROOK>(strongSide)
         || (pos.count<BISHOP>(strongSide) && pos.count<KNIGHT>(strongSide))
         || ((pos.pieces(strongSide, BISHOP) & ~DarkSquares)
-            && (pos.pieces(strongSide, BISHOP) & DarkSquares))
-        || pos.count<SILVER>(strongSide) >= 2
-        || (pos.count<SILVER>(strongSide) && pos.count<KNIGHT>(strongSide))
-        || (pos.count<SILVER>(strongSide) && pos.count<FERS>(strongSide))
-        || (pos.count<KNIGHT>(strongSide) && pos.count<FERS>(strongSide) >= 2)
-        || (pos.count<FERS>(strongSide) >= 3 && (DarkSquares & pos.pieces(strongSide, FERS))
-            && (~DarkSquares & pos.pieces(strongSide, FERS))))
+            && (pos.pieces(strongSide, BISHOP) & DarkSquares)))
         result = std::min(result + VALUE_KNOWN_WIN, VALUE_TB_WIN_IN_MAX_PLY - 1);
 
     return strongSide == pos.side_to_move() ? result : -result;
@@ -402,145 +363,12 @@ Value Endgame<KNNK>::operator()(const Position&) const {
 
 /// KFsPs vs K.
 template<>
-Value Endgame<KFsPsK>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, weakSide, VALUE_ZERO, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-
-    Value result = pos.non_pawn_material(strongSide) + pos.count<PAWN>(strongSide) * PawnValueEg
-                 + push_to_edge(loserKSq, pos) + push_close(winnerKSq, loserKSq);
-
-    if (pos.count<FERS>(strongSide) >= 3 && (DarkSquares & pos.pieces(strongSide, FERS))
-        && (~DarkSquares & pos.pieces(strongSide, FERS)))
-        result = std::min(result + VALUE_KNOWN_WIN, VALUE_TB_WIN_IN_MAX_PLY - 1);
-    else if (pos.count<FERS>(strongSide) + pos.count<PAWN>(strongSide) < 3)
-        return VALUE_DRAW;
-    else
-    {
-        bool dark  = DarkSquares & pos.pieces(strongSide, FERS);
-        bool light = ~DarkSquares & pos.pieces(strongSide, FERS);
-
-        // Determine the color of ferzes from promoting pawns
-        Bitboard b = pos.pieces(strongSide, PAWN);
-        while (b && (!dark || !light))
-        {
-            Square s = pos.promotion_square(strongSide, pop_lsb(b));
-            if (s != SQ_NONE)
-            {
-                if (DarkSquares & s)
-                    dark = true;
-                else
-                    light = true;
-            }
-        }
-        if (!dark || !light)
-            return VALUE_DRAW;  // we can not checkmate with same colored ferzes
-    }
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
-
-
-/// Mate with KNS vs K.
-template<>
-Value Endgame<KNSK>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, strongSide, KnightValueMg + SilverValueMg, 0));
-    assert(verify_material(pos, weakSide, VALUE_ZERO, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-
-    Value result =
-      VALUE_KNOWN_WIN + push_close(winnerKSq, loserKSq)
-      + push_to_opposing_edge(relative_square(strongSide, loserKSq, pos.max_rank()), pos);
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
-
-
-/// KNF vs K. Can only be won if the weaker side's king
-/// is close to a corner of the same color as the fers.
-template<>
-Value Endgame<KNFK>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, strongSide, KnightValueMg + FersValueMg, 0));
-    assert(verify_material(pos, weakSide, VALUE_ZERO, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-    Square fersSq    = pos.square<FERS>(strongSide);
-
-    // tries to drive toward corners A1 or H8. If we have a
-    // fers that cannot reach the above squares, we flip the kings in order
-    // to drive the enemy toward corners A8 or H1.
-    if (opposite_colors(fersSq, SQ_A1))
-    {
-        winnerKSq = relative_square(BLACK, winnerKSq, pos.max_rank());
-        loserKSq  = relative_square(BLACK, loserKSq, pos.max_rank());
-    }
-
-    Value result = Value(push_close(winnerKSq, loserKSq)) + 50 * push_to_corner(loserKSq, pos);
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
-
-
-/// KNSFKR vs K.
-template<>
-Value Endgame<KNSFKR>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, strongSide, KnightValueMg + SilverValueMg + FersValueMg, 0));
-    assert(verify_material(pos, weakSide, RookValueMg, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-
-    Value result =
-      KnightValueEg + SilverValueEg + FersValueEg - RookValueEg + push_close(winnerKSq, loserKSq)
-      + push_to_opposing_edge(relative_square(strongSide, loserKSq, pos.max_rank()), pos);
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
-
-
-/// Mate with KSF vs K.
-template<>
-Value Endgame<KSFK>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, strongSide, SilverValueMg + FersValueMg, 0));
-    assert(verify_material(pos, weakSide, VALUE_ZERO, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-
-    Value result =
-      VALUE_KNOWN_WIN + push_close(winnerKSq, loserKSq)
-      + push_to_opposing_edge(relative_square(strongSide, loserKSq, pos.max_rank()), pos);
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
-
-
-/// Mate with KSF vs KF.
-template<>
-Value Endgame<KSFKF>::operator()(const Position& pos) const {
-
-    assert(verify_material(pos, strongSide, SilverValueMg + FersValueMg, 0));
-    assert(verify_material(pos, weakSide, FersValueMg, 0));
-
-    Square winnerKSq = pos.square<KING>(strongSide);
-    Square loserKSq  = pos.square<KING>(weakSide);
-    Square fersSq    = pos.square<FERS>(weakSide);
-
-    Value result =
-      SilverValueEg + push_close(winnerKSq, loserKSq) + push_away(fersSq, loserKSq)
-      + push_to_opposing_edge(relative_square(strongSide, loserKSq, pos.max_rank()), pos);
-
-    return strongSide == pos.side_to_move() ? result : -result;
-}
+Value Endgame<KFsPsK>::operator()(const Position&) const { return VALUE_DRAW; }
+template<> Value Endgame<KNSK>::operator()(const Position&) const { return VALUE_DRAW; }
+template<> Value Endgame<KNFK>::operator()(const Position&) const { return VALUE_DRAW; }
+template<> Value Endgame<KNSFKR>::operator()(const Position&) const { return VALUE_DRAW; }
+template<> Value Endgame<KSFK>::operator()(const Position&) const { return VALUE_DRAW; }
+template<> Value Endgame<KSFKF>::operator()(const Position&) const { return VALUE_DRAW; }
 
 
 /// KR vs KS
@@ -989,7 +817,7 @@ Value Endgame<RK, EG_EVAL_ANTI>::operator()(const Position& pos) const {
     assert(pos.endgame_eval() == EG_EVAL_ANTI);
 
     Square RSq = pos.square<ROOK>(strongSide);
-    Square KSq = pos.square<COMMONER>(weakSide);
+    Square KSq = pos.square<KING>(weakSide);
 
     Value result = Value(push_to_edge(KSq, pos)) + push_close(RSq, KSq);
 
@@ -1015,7 +843,7 @@ Value Endgame<KN, EG_EVAL_ANTI>::operator()(const Position& pos) const {
 
     assert(pos.endgame_eval() == EG_EVAL_ANTI);
 
-    Square   KSq              = pos.square<COMMONER>(strongSide);
+    Square   KSq              = pos.square<KING>(strongSide);
     Square   NSq              = pos.square<KNIGHT>(weakSide);
     Bitboard kingAttacks      = attacks_bb<KING>(KSq) & pos.board_bb();
     Bitboard knightAttacks    = attacks_bb<KNIGHT>(NSq) & pos.board_bb();
@@ -1064,8 +892,8 @@ Value Endgame<KXK, EG_EVAL_ATOMIC>::operator()(const Position& pos) const {
     if (pos.side_to_move() == weakSide && !MoveList<LEGAL>(pos).size())
         return std::min(pos.stalemate_value(), VALUE_MATE_IN_MAX_PLY - 1);
 
-    Square winnerKSq = pos.square<COMMONER>(strongSide);
-    Square loserKSq  = pos.square<COMMONER>(weakSide);
+    Square winnerKSq = pos.square<KING>(strongSide);
+    Square loserKSq  = pos.square<KING>(weakSide);
 
     Value result = pos.non_pawn_material(strongSide) + pos.count<PAWN>(strongSide) * PawnValueEg
                  + push_to_edge(loserKSq, pos) + push_away(winnerKSq, loserKSq);
@@ -1087,8 +915,8 @@ Value Endgame<KPK, EG_EVAL_ATOMIC>::operator()(const Position& pos) const {
 
     assert(pos.endgame_eval() == EG_EVAL_ATOMIC);
 
-    Square winnerKSq = pos.square<COMMONER>(strongSide);
-    Square loserKSq  = pos.square<COMMONER>(weakSide);
+    Square winnerKSq = pos.square<KING>(strongSide);
+    Square loserKSq  = pos.square<KING>(weakSide);
 
     int dist = distance(winnerKSq, loserKSq);
     // Draw in case of adjacent kings
@@ -1126,8 +954,8 @@ Value Endgame<KQK, EG_EVAL_ATOMIC>::operator()(const Position& pos) const {
     if (pos.side_to_move() == weakSide && !MoveList<LEGAL>(pos).size())
         return std::min(pos.stalemate_value(), VALUE_MATE_IN_MAX_PLY - 1);
 
-    Square winnerKSq = pos.square<COMMONER>(strongSide);
-    Square loserKSq  = pos.square<COMMONER>(weakSide);
+    Square winnerKSq = pos.square<KING>(strongSide);
+    Square loserKSq  = pos.square<KING>(weakSide);
 
     int dist = distance(winnerKSq, loserKSq);
     // Draw in case of adjacent kings
@@ -1322,8 +1150,8 @@ Value Endgame<KXKX, EG_EVAL_MISERE>::operator()(const Position& pos) const {
 template<>
 Value Endgame<KXK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 
-    Square strongKing = pos.square<COMMONER>(strongSide);
-    Square weakKing   = pos.square<COMMONER>(weakSide);
+    Square strongKing = pos.square<KING>(strongSide);
+    Square weakKing   = pos.square<KING>(weakSide);
 
     Value result = pos.non_pawn_material(strongSide) + pos.count<PAWN>(strongSide) * PawnValueEg
                  + push_to_edge(weakKing, pos) + push_close(strongKing, weakKing);
@@ -1338,8 +1166,8 @@ Value Endgame<KXK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 template<>
 Value Endgame<KNK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 
-    Square strongKing = pos.square<COMMONER>(strongSide);
-    Square weakKing   = pos.square<COMMONER>(weakSide);
+    Square strongKing = pos.square<KING>(strongSide);
+    Square weakKing   = pos.square<KING>(weakSide);
 
     Value result = Value(push_to_edge(weakKing, pos)) + push_close(strongKing, weakKing);
 
@@ -1351,8 +1179,8 @@ Value Endgame<KNK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 template<>
 Value Endgame<KBK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 
-    Square strongKing = pos.square<COMMONER>(strongSide);
-    Square weakKing   = pos.square<COMMONER>(weakSide);
+    Square strongKing = pos.square<KING>(strongSide);
+    Square weakKing   = pos.square<KING>(weakSide);
 
     Value result = Value(push_to_edge(weakKing, pos)) + push_close(strongKing, weakKing);
 
@@ -1364,8 +1192,8 @@ Value Endgame<KBK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 template<>
 Value Endgame<KPK, EG_EVAL_DUCK>::operator()(const Position& pos) const {
 
-    Square strongKing = pos.square<COMMONER>(strongSide);
-    Square weakKing   = pos.square<COMMONER>(weakSide);
+    Square strongKing = pos.square<KING>(strongSide);
+    Square weakKing   = pos.square<KING>(weakSide);
     Square strongPawn = pos.square<PAWN>(strongSide);
 
     Value result = PawnValueEg + 50 * relative_rank(strongSide, strongPawn, pos.max_rank())
@@ -1388,7 +1216,7 @@ Value Endgame<KQK, EG_EVAL_RK>::operator()(const Position& pos) const {
     if (rank_of(weakKing) < rank_of(strongQueen)
         || rank_of(weakKing) + (weakSide == pos.side_to_move()) < RANK_7
         || (Rank8BB & attacks_bb<QUEEN>(strongQueen, pos.pieces())
-            & ~(attacks_bb<QUEEN>(weakKing) | attacks_bb<SHOGI_KNIGHT>(weakKing))))
+            & ~attacks_bb<QUEEN>(weakKing)))
         result = VALUE_KNOWN_WIN + 100 * rank_of(strongKing);
     else
         result = -VALUE_KNOWN_WIN;
@@ -1409,7 +1237,7 @@ Value Endgame<KRK, EG_EVAL_RK>::operator()(const Position& pos) const {
     if (rank_of(weakKing) < rank_of(strongRook)
         || rank_of(weakKing) + (weakSide == pos.side_to_move()) < RANK_7
         || (Rank8BB & attacks_bb<ROOK>(strongRook, pos.pieces())
-            & ~(attacks_bb<QUEEN>(weakKing) | attacks_bb<SHOGI_KNIGHT>(weakKing))))
+            & ~attacks_bb<QUEEN>(weakKing)))
         result = VALUE_KNOWN_WIN + 100 * rank_of(strongKing);
     else
         result = -VALUE_KNOWN_WIN;

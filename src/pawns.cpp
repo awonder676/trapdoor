@@ -217,7 +217,7 @@ Entry* probe(const Position& pos) {
     Key    key = pos.pawn_key();
     Entry* e   = pos.this_thread()->pawnsTable[key];
 
-    if (e->key == key && !pos.pieces(SHOGI_PAWN))
+    if (e->key == key)
         return e;
 
     e->key           = key;
@@ -237,7 +237,7 @@ Score Entry::evaluate_shelter(const Position& pos, Square ksq) const {
 
     constexpr Color Them = ~Us;
 
-    Bitboard b          = pos.pieces(PAWN, SHOGI_PAWN) & ~forward_ranks_bb(Them, ksq);
+    Bitboard b          = pos.pieces(PAWN) & ~forward_ranks_bb(Them, ksq);
     Bitboard ourPawns   = b & pos.pieces(Us) & ~pawnAttacks[Them];
     Bitboard theirPawns = b & pos.pieces(Them);
 

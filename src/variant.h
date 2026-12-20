@@ -44,7 +44,6 @@ struct Variant {
     bool        chess960                            = false;
     bool        twoBoards                           = false;
     int         pieceValue[PHASE_NB][PIECE_TYPE_NB] = {};
-    std::string customPiece[CUSTOM_PIECES_NB]       = {};
     PieceSet    pieceTypes                          = CHESS_PIECES;
     std::string pieceToChar = " PNBRQ" + std::string(KING - QUEEN - 1, ' ') + "K"
                             + std::string(PIECE_TYPE_NB - KING - 1, ' ') + " pnbrq"
@@ -199,9 +198,7 @@ struct Variant {
         pieceToCharSynonyms[make_piece(WHITE, pt)] = toupper(c2);
         pieceToCharSynonyms[make_piece(BLACK, pt)] = tolower(c2);
         pieceTypes |= pt;
-        // Add betza notation for custom piece
-        if (is_custom(pt))
-            customPiece[pt - CUSTOM_PIECES] = betza;
+        (void)betza;
     }
 
     void add_piece(PieceType pt, char c, char c2) { add_piece(pt, c, "", c2); }

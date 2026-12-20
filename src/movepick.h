@@ -94,8 +94,6 @@ enum StatsType {
 typedef Stats<int16_t, 13365, COLOR_NB, int(SQUARE_NB + 1) * int(1 << SQUARE_BITS)>
   ButterflyHistory;
 
-typedef Stats<int16_t, 13365, COLOR_NB, SQUARE_NB> GateHistory;
-
 /// At higher depths LowPlyHistory records successful quiet moves near the root
 /// and quiet moves which are/were in the PV (ttPv). It is cleared with each new
 /// search and filled during iterative deepening.
@@ -110,28 +108,14 @@ typedef Stats<Move, NOT_USED, PIECE_NB, SQUARE_NB> CounterMoveHistory;
 typedef Stats<int16_t, 10692, PIECE_NB, SQUARE_NB, PIECE_TYPE_NB> CapturePieceToHistory;
 
 /// PieceToHistory is like ButterflyHistory but is addressed by a move's [piece][to]
-typedef Stats<int16_t, 29952, 2 * PIECE_SLOTS, SQUARE_NB> PieceToHistory;
+typedef Stats<int16_t, 29952, PIECE_NB, SQUARE_NB> PieceToHistory;
 
 /// ContinuationHistory is the combined history of a given pair of moves, usually
 /// the current one given a previous one. The nested history table is based on
 /// PieceToHistory instead of ButterflyBoards.
-typedef Stats<PieceToHistory, NOT_USED, 2 * PIECE_SLOTS, SQUARE_NB> ContinuationHistory;
+typedef Stats<PieceToHistory, NOT_USED, PIECE_NB, SQUARE_NB> ContinuationHistory;
 
-/// Since continuation history grows quadratically with the number of piece types,
-/// we need to reserve a limited number of slots and map piece types to these slots
-/// in order to reduce memory consumption to a reasonable level.
-constexpr auto HistorySlots = [] {
-    std::array<uint8_t, PIECE_NB> slots{};
-    for (int pc = 1; pc < PIECE_NB; ++pc)
-    {
-        int pt    = pc % PIECE_TYPE_NB;
-        slots[pc] = (pt == KING ? PIECE_SLOTS - 1 : pt % (PIECE_SLOTS - 1))
-                  + pc / PIECE_TYPE_NB * PIECE_SLOTS;
-    }
-    return slots;
-}();
-
-inline int history_slot(Piece pc) { return HistorySlots[pc]; }
+inline int history_slot(Piece pc) { return int(pc); }
 
 /// MovePicker class is used to pick one pseudo-legal move at a time from the
 /// current position. The most important method is next_move(), which returns a
@@ -149,12 +133,11 @@ class MovePicker {
    public:
     MovePicker(const MovePicker&)            = delete;
     MovePicker& operator=(const MovePicker&) = delete;
-    MovePicker(const Position&, Move, Value, const GateHistory*, const CapturePieceToHistory*);
+    MovePicker(const Position&, Move, Value, const CapturePieceToHistory*);
     MovePicker(const Position&,
                Move,
                Depth,
                const ButterflyHistory*,
-               const GateHistory*,
                const CapturePieceToHistory*,
                const PieceToHistory**,
                Square);
@@ -162,7 +145,6 @@ class MovePicker {
                Move,
                Depth,
                const ButterflyHistory*,
-               const GateHistory*,
                const LowPlyHistory*,
                const CapturePieceToHistory*,
                const PieceToHistory**,
@@ -181,7 +163,6 @@ class MovePicker {
 
     const Position&              pos;
     const ButterflyHistory*      mainHistory;
-    const GateHistory*           gateHistory;
     const LowPlyHistory*         lowPlyHistory;
     const CapturePieceToHistory* captureHistory;
     const PieceToHistory**       continuationHistory;

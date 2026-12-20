@@ -52,21 +52,13 @@ struct StateInfo {
     int        castlingRights;
     int        rule50;
     int        pliesFromNull;
-    int        countingPly;
-    int        countingLimit;
-    CheckCount checksRemaining[COLOR_NB];
     Bitboard   epSquares;
     Square     castlingKingSquare[COLOR_NB];
     Bitboard   wallSquares;
-    Bitboard   gatesBB[COLOR_NB];
 
     // Not copied when making a move (will be recomputed anyhow)
     Key        key;
     Bitboard   checkersBB;
-    Piece      unpromotedCapturedPiece;
-    Piece      unpromotedBycatch[SQUARE_NB];
-    Bitboard   promotedBycatch;
-    Bitboard   demotedBycatch;
     StateInfo* previous;
     Bitboard   blockersForKing[COLOR_NB];
     Bitboard   pinners[COLOR_NB];
@@ -74,17 +66,7 @@ struct StateInfo {
     Piece      capturedPiece;
     Square     captureSquare;  // when != to_sq, e.g., en passant
     Piece      promotionPawn;
-    Bitboard   nonSlidingRiders;
-    Bitboard   flippedPieces;
-    Bitboard   pseudoRoyalCandidates;
-    Bitboard   pseudoRoyals;
-    OptBool    legalCapture;
     bool       trapdoorKingTarget;
-    bool       capturedpromoted;
-    bool       shak;
-    bool       bikjang;
-    Bitboard   chased;
-    bool       pass;
     Move       move;
     int        repetition;
     Bitboard   rimBycatch;  // Saved entries in rimSaved for a Trapdoor fall
@@ -680,28 +662,6 @@ inline bool Position::must_capture() const {
 }
 
 inline bool Position::has_capture() const {
-    // Check for cached value
-    if (st->legalCapture != NO_VALUE)
-        return st->legalCapture == VALUE_TRUE;
-    if (checkers())
-    {
-        for (const auto& mevasion : MoveList<EVASIONS>(*this))
-            if (capture(mevasion) && legal(mevasion))
-            {
-                st->legalCapture = VALUE_TRUE;
-                return true;
-            }
-    }
-    else
-    {
-        for (const auto& mcap : MoveList<CAPTURES>(*this))
-            if (capture(mcap) && legal(mcap))
-            {
-                st->legalCapture = VALUE_TRUE;
-                return true;
-            }
-    }
-    st->legalCapture = VALUE_FALSE;
     return false;
 }
 
@@ -930,9 +890,8 @@ inline bool Position::pass_on_stalemate(Color c) const {
     return var->passOnStalemate[c];
 }
 
-inline Bitboard Position::promoted_soldiers(Color c) const {
-    assert(var != nullptr);
-    return pieces(c, SOLDIER) & zone_bb(c, var->soldierPromotionRank, max_rank());
+inline Bitboard Position::promoted_soldiers(Color) const {
+    return 0;
 }
 
 inline bool Position::makpong() const {
@@ -957,92 +916,11 @@ inline EnclosingRule Position::flip_enclosed_pieces() const {
 
 inline Value Position::stalemate_value(int ply) const {
     assert(var != nullptr);
-    // Check for checkmate of pseudo-royal pieces
-    if (var->extinctionPseudoRoyal)
-    {
-        Bitboard pseudoRoyals       = st->pseudoRoyals & pieces(sideToMove);
-        Bitboard pseudoRoyalsTheirs = st->pseudoRoyals & pieces(~sideToMove);
-        while (pseudoRoyals)
-        {
-            Square sr = pop_lsb(pseudoRoyals);
-            if (!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                && attackers_to(sr, ~sideToMove))
-                return convert_mate_value(var->checkmateValue, ply);
-        }
-        // Look for duple check
-        if (var->dupleCheck)
-        {
-            Bitboard pseudoRoyalCandidates = st->pseudoRoyalCandidates & pieces(sideToMove);
-            bool     allCheck              = bool(pseudoRoyalCandidates);
-            while (allCheck && pseudoRoyalCandidates)
-            {
-                Square sr = pop_lsb(pseudoRoyalCandidates);
-                // Touching pseudo-royal pieces are immune
-                if (!(!(blast_on_capture() && (pseudoRoyalsTheirs & attacks_bb<KING>(sr)))
-                      && attackers_to(sr, ~sideToMove)))
-                    allCheck = false;
-            }
-            if (allCheck)
-                return convert_mate_value(var->checkmateValue, ply);
-        }
-    }
-    Value result = var->stalemateValue;
-    // Is piece count used to determine stalemate result?
-    if (var->stalematePieceCount)
-    {
-        int c  = count<ALL_PIECES>(sideToMove) - count<ALL_PIECES>(~sideToMove);
-        result = c == 0 ? VALUE_DRAW : c < 0 ? var->stalemateValue : -var->stalemateValue;
-    }
-    // Apply material counting
-    if (result == VALUE_DRAW && var->materialCounting)
-        result = material_counting_result();
-    return convert_mate_value(result, ply);
+    return convert_mate_value(var->stalemateValue, ply);
 }
 
 inline Value Position::checkmate_value(int ply) const {
     assert(var != nullptr);
-    // Check for illegal mate by shogi pawn drop
-    if (var->shogiPawnDropMateIllegal && !(checkers() & ~pieces(SHOGI_PAWN)) && !st->capturedPiece
-        && st->pliesFromNull > 0 && (st->materialKey != st->previous->materialKey))
-    {
-        return mate_in(ply);
-    }
-    // Check for shatar mate rule
-    if (var->shatarMateRule)
-    {
-        // Mate by knight is illegal
-        if (!(checkers() & ~pieces(KNIGHT)))
-            return mate_in(ply);
-
-        StateInfo* stp = st;
-        while (stp->checkersBB)
-        {
-            // Return mate score if there is at least one shak in series of checks
-            if (stp->shak)
-                return convert_mate_value(var->checkmateValue, ply);
-
-            if (stp->pliesFromNull < 2)
-                break;
-
-            stp = stp->previous->previous;
-        }
-        // Niol
-        return VALUE_DRAW;
-    }
-    // Checkmate using virtual pieces
-    if (two_boards() && var->checkmateValue < VALUE_ZERO)
-    {
-        Value virtualMaterial = VALUE_ZERO;
-        for (PieceSet ps = piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            virtualMaterial += std::max(-count_in_hand(~sideToMove, pt), 0) * PieceValue[MG][pt];
-        }
-
-        if (virtualMaterial > 0)
-            return -VALUE_VIRTUAL_MATE + virtualMaterial / 20 + ply;
-    }
-    // Return mate value
     return convert_mate_value(var->checkmateValue, ply);
 }
 
@@ -1164,7 +1042,7 @@ inline int Position::collinear_n() const {
     return var->collinearN;
 }
 
-inline CheckCount Position::checks_remaining(Color c) const { return st->checksRemaining[c]; }
+inline CheckCount Position::checks_remaining(Color) const { return CheckCount(0); }
 
 inline MaterialCounting Position::material_counting() const {
     assert(var != nullptr);
@@ -1237,12 +1115,10 @@ inline Bitboard Position::pieces(Color c, PieceType pt1, PieceType pt2, PieceTyp
 }
 
 inline Bitboard Position::major_pieces(Color c) const {
-    return pieces(c)
-         & (pieces(QUEEN) | pieces(AIWOK) | pieces(ARCHBISHOP) | pieces(CHANCELLOR)
-            | pieces(AMAZON));
+    return pieces(c, QUEEN);
 }
 
-inline Bitboard Position::non_sliding_riders() const { return st->nonSlidingRiders; }
+inline Bitboard Position::non_sliding_riders() const { return 0; }
 
 inline int Position::count(Color c, PieceType pt) const { return pieceCount[make_piece(c, pt)]; }
 
@@ -1271,13 +1147,12 @@ inline Bitboard Position::ep_squares() const { return st->epSquares; }
 
 inline Square Position::castling_king_square(Color c) const { return st->castlingKingSquare[c]; }
 
-inline Bitboard Position::gates(Color c) const {
-    assert(var != nullptr);
-    return st->gatesBB[c];
+inline Bitboard Position::gates(Color) const {
+    return 0;
 }
 
 inline bool Position::is_on_semiopen_file(Color c, Square s) const {
-    return !((pieces(c, PAWN) | pieces(c, SHOGI_PAWN, SOLDIER)) & file_bb(s));
+    return !(pieces(c, PAWN) & file_bb(s));
 }
 
 inline bool Position::can_castle(CastlingRights cr) const { return st->castlingRights & cr; }
@@ -1299,70 +1174,11 @@ inline Square Position::castling_rook_square(CastlingRights cr) const {
 }
 
 inline Bitboard Position::attacks_from(Color c, PieceType pt, Square s) const {
-    if (var->fastAttacks || var->fastAttacks2)
-        return attacks_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
-
-    PieceType movePt = pt == KING ? king_type() : pt;
-    Bitboard  b      = attacks_bb(c, movePt, s, byTypeBB[ALL_PIECES]);
-    // Xiangqi soldier
-    if (pt == SOLDIER && !(promoted_soldiers(c) & s))
-        b &= file_bb(file_of(s));
-    // Janggi cannon restrictions
-    if (pt == JANGGI_CANNON)
-    {
-        b &= ~pieces(pt);
-        b &= attacks_bb(c, pt, s, pieces() ^ pieces(pt));
-    }
-    // Janggi palace moves
-    if (diagonal_lines() & s)
-    {
-        PieceType diagType = movePt == WAZIR   ? FERS
-                           : movePt == SOLDIER ? PAWN
-                           : movePt == ROOK    ? BISHOP
-                                               : NO_PIECE_TYPE;
-        if (diagType)
-            b |= attacks_bb(c, diagType, s, pieces()) & diagonal_lines();
-        else if (movePt == JANGGI_CANNON)
-            b |= rider_attacks_bb<RIDER_CANNON_DIAG>(s, pieces())
-               & rider_attacks_bb<RIDER_CANNON_DIAG>(s, pieces() ^ pieces(pt)) & ~pieces(pt)
-               & diagonal_lines();
-    }
-    return b & board_bb(c, pt);
+    return attacks_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
 }
 
 inline Bitboard Position::moves_from(Color c, PieceType pt, Square s) const {
-    if (var->fastAttacks || var->fastAttacks2)
-        return moves_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
-
-    PieceType movePt = pt == KING ? king_type() : pt;
-    Bitboard  b      = moves_bb(c, movePt, s, byTypeBB[ALL_PIECES]);
-    // Add initial moves
-    if (double_step_region(c) & s)
-        b |= moves_bb<true>(c, movePt, s, byTypeBB[ALL_PIECES]);
-    // Xiangqi soldier
-    if (pt == SOLDIER && !(promoted_soldiers(c) & s))
-        b &= file_bb(file_of(s));
-    // Janggi cannon restrictions
-    if (pt == JANGGI_CANNON)
-    {
-        b &= ~pieces(pt);
-        b &= attacks_bb(c, pt, s, pieces() ^ pieces(pt));
-    }
-    // Janggi palace moves
-    if (diagonal_lines() & s)
-    {
-        PieceType diagType = movePt == WAZIR   ? FERS
-                           : movePt == SOLDIER ? PAWN
-                           : movePt == ROOK    ? BISHOP
-                                               : NO_PIECE_TYPE;
-        if (diagType)
-            b |= attacks_bb(c, diagType, s, pieces()) & diagonal_lines();
-        else if (movePt == JANGGI_CANNON)
-            b |= rider_attacks_bb<RIDER_CANNON_DIAG>(s, pieces())
-               & rider_attacks_bb<RIDER_CANNON_DIAG>(s, pieces() ^ pieces(pt)) & ~pieces(pt)
-               & diagonal_lines();
-    }
-    return b & board_bb(c, pt);
+    return moves_bb(c, pt, s, byTypeBB[ALL_PIECES]) & board_bb();
 }
 
 inline Bitboard Position::attackers_to(Square s) const { return attackers_to(s, pieces()); }
@@ -1372,7 +1188,7 @@ inline Bitboard Position::attackers_to(Square s, Color c) const {
 }
 
 inline Bitboard Position::attackers_to(Square s, Bitboard occupied, Color c) const {
-    return attackers_to(s, occupied, c, byTypeBB[JANGGI_CANNON]);
+    return attackers_to(s, occupied, c, Bitboard(0));
 }
 
 // Keep the common native paths small enough to inline in search and move ordering.
@@ -1442,25 +1258,19 @@ inline Value Position::non_pawn_material() const {
 inline int Position::game_ply() const { return gamePly; }
 
 inline int Position::board_honor_counting_ply(int countStarted) const {
-    return countStarted == 0 ? st->countingPly
-         : countStarted < 0  ? 0
-                             : std::max(1 + gamePly - countStarted, 0);
+    return countStarted <= 0 ? 0 : std::max(1 + gamePly - countStarted, 0);
 }
 
-inline bool Position::board_honor_counting_shorter(int countStarted) const {
-    return counting_rule() == CAMBODIAN_COUNTING
-        && 126 - board_honor_counting_ply(countStarted) < st->countingLimit - st->countingPly;
+inline bool Position::board_honor_counting_shorter(int) const {
+    return false;
 }
 
-inline int Position::counting_limit(int countStarted) const {
-    return board_honor_counting_shorter(countStarted) ? 126 : st->countingLimit;
+inline int Position::counting_limit(int) const {
+    return 0;
 }
 
 inline int Position::counting_ply(int countStarted) const {
-    return !count<PAWN>() && (count<ALL_PIECES>(WHITE) <= 1 || count<ALL_PIECES>(BLACK) <= 1)
-            && !board_honor_counting_shorter(countStarted)
-           ? st->countingPly
-           : board_honor_counting_ply(countStarted);
+    return board_honor_counting_ply(countStarted);
 }
 
 inline int Position::rule50_count() const { return st->rule50; }
@@ -1528,12 +1338,7 @@ inline Bitboard Position::fog_area() const {
 inline const std::string Position::piece_to_partner() const {
     if (!st->capturedPiece)
         return std::string();
-    Color color = color_of(st->capturedPiece);
-    Piece piece = st->capturedpromoted ? (st->unpromotedCapturedPiece
-                                            ? st->unpromotedCapturedPiece
-                                            : make_piece(color, main_promotion_pawn_type(color)))
-                                       : st->capturedPiece;
-    return std::string(1, piece_to_char()[piece]);
+    return std::string(1, piece_to_char()[st->capturedPiece]);
 }
 
 inline Thread* Position::this_thread() const { return thisThread; }
@@ -1597,7 +1402,7 @@ inline int Position::count_with_hand(Color c, PieceType pt) const {
     return pieceCount[make_piece(c, pt)] + pieceCountInHand[c][pt];
 }
 
-inline bool Position::bikjang() const { return st->bikjang; }
+inline bool Position::bikjang() const { return false; }
 
 inline bool Position::allow_virtual_drop(Color c, PieceType pt) const {
     assert(two_boards());
@@ -1617,9 +1422,7 @@ inline Value Position::material_counting_result() const {
     switch (var->materialCounting)
     {
     case JANGGI_MATERIAL :
-        materialCount = weight_count(ROOK, 13) + weight_count(JANGGI_CANNON, 7)
-                      + weight_count(HORSE, 5) + weight_count(JANGGI_ELEPHANT, 3)
-                      + weight_count(WAZIR, 3) + weight_count(SOLDIER, 2) - 1;
+        materialCount = weight_count(ROOK, 13) - 1;
         result = materialCount > 0 ? VALUE_MATE : -VALUE_MATE;
         break;
     case UNWEIGHTED_MATERIAL :
