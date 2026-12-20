@@ -24,6 +24,7 @@
  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
  <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+ <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
  <symbol id="drop" viewBox="0 0 24 24"><path d="M3 7h18M12 3v16m-5-5 5 5 5-5M3 4v6m18-6v6"/></symbol>
 </svg>
 <header><div class="wrap top">
@@ -52,6 +53,8 @@
    </div>
   </div>
  </section>
+ <div id="split" role="separator" aria-orientation="vertical" aria-label="Resize board" tabindex="0"
+      title="Drag to resize the board · double-click to reset"></div>
  <aside>
   <div class="options">
    <label><select id="mode" aria-label="Mode">
@@ -69,7 +72,7 @@
   </section>
   <section class="analysis panel">
    <div class="heading"><h2><svg><use href="#engine"/></svg><span id="engineName">Fairy-Stockfish</span></h2>
-   <div class="tools"><button id="multipv" title="Switch between one and three lines">3 lines</button><button id="toggle" aria-label="Pause analysis"><svg><use href="#pause"/></svg></button></div></div>
+   <div class="tools"><button id="engineCfg" title="Engine settings"><svg><use href="#gear"/></svg><span id="engineCfgLabel">Engine</span></button><button id="multipv" title="Switch between one and three lines">3 lines</button><button id="toggle" aria-label="Pause analysis"><svg><use href="#pause"/></svg></button></div></div>
    <div class="stats"><span id="activity">Starting</span><span id="depth"></span><span id="speed"></span></div>
    <div id="lines"></div>
    <button id="best" class="primary" disabled>Analysing…</button>
@@ -79,6 +82,10 @@
     <div class="tabs" role="tablist" aria-label="Move list and database">
      <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Moves</button>
      <button id="tabDb" class="tab" role="tab" aria-selected="false">Database <span id="dbCount"></span></button>
+    </div>
+    <div class="tools font-tools">
+     <button id="smaller" title="Smaller move text" aria-label="Smaller move text">A−</button>
+     <button id="bigger" title="Bigger move text" aria-label="Bigger move text">A+</button>
     </div>
     <div class="tools" id="moveTools">
      <button id="makeMain" hidden title="Promote this variation and keep the old main line">↑ Make main line</button>
@@ -139,6 +146,21 @@
  <p>On the analysis board, choose <b>∞ Infinite</b> to keep searching. Pause stops the search. Switching to play or self-play restores your previous time limit.</p>
  <p>Scores favour White when positive. A forced win, including a king falling, uses mate notation. During a game against the engine, switch to analysis to see suggestions.</p>
  <footer><button class="primary" data-close>Got it</button></footer>
+</dialog>
+<dialog id="engineDialog">
+ <form id="engineForm" method="dialog">
+  <h2>Engine settings</h2>
+  <label>Threads <span id="cpuInfo"></span>
+   <div class="slider"><input id="threadsRange" type="range" min="1" max="4" value="4"><input id="threads" type="number" min="1" max="4" value="4"></div>
+  </label>
+  <div class="quick"><button type="button" data-threads="4">4</button><button type="button" data-threads="half">Half</button><button type="button" data-threads="all-1">All but one</button><button type="button" data-threads="all">All</button></div>
+  <label>Hash <span>memory for the search</span>
+   <select id="hash"></select>
+  </label>
+  <p class="note">Each new position restarts the engine, so very large hash adds a short delay before the search begins. 512–4096 MB suits most analysis.</p>
+  <p class="note" id="netInfo"></p>
+  <footer><button type="button" data-close>Cancel</button><button class="primary" id="engineSave">Save</button></footer>
+ </form>
 </dialog>
 <dialog id="promote"><h2>Promote to</h2><div></div></dialog>
 <div id="toast" role="status"></div>

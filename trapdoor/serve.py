@@ -29,7 +29,10 @@ WEB = Path(__file__).with_name("web")
 FILES = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
          "/board.js": ("board.js", "text/javascript"), "/study.js": ("study.js", "text/javascript"),
          "/pieces.svg": ("pieces.svg", "image/svg+xml")}
-THREADS = min(os.cpu_count() or 1, 4)
+CPUS = os.cpu_count() or 1
+THREADS = min(CPUS, 4)  # default; the page or --threads can raise it up to every core
+HASH_MB = 128
+HASH_CHOICES = (16, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384)
 SEARCH_SLOTS = BoundedSemaphore(2)
 RULES_LOCK = Lock()
 
@@ -195,6 +198,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self.headers_for("text/plain", 8)
             return self.wfile.write(b"trapdoor")
+        if self.path == "/config":
+            nets = getattr(self.server, "nets", ())
+            raw = json.dumps(dict(cpus=CPUS, threads=getattr(self.server, "threads", THREADS),
+                                  hash=getattr(self.server, "hash_mb", HASH_MB), hash_choices=HASH_CHOICES,
+                                  nets=[f"{name}: {Path(path).name}" for name, path in nets])).encode()
+            self.headers_for("application/json", len(raw))
+            return self.wfile.write(raw)
         if self.path not in FILES:
             return self.send_error(404)
         name, mime = FILES[self.path]
@@ -241,8 +251,16 @@ class Handler(BaseHTTPRequestHandler):
             infinite = seconds == "infinite" and data.get("mode") == "study"
             if not (timed or infinite) or type(count) is not int or count not in (1, 3):
                 raise ValueError("Unsupported search settings.")
-            with SEARCH_SLOTS, Engine(self.server.binary, threads=THREADS, hash_mb=128,
+            threads = data.get("threads", getattr(self.server, "threads", THREADS))
+            hash_mb = data.get("hash", getattr(self.server, "hash_mb", HASH_MB))
+            if type(threads) is not int or not 1 <= threads <= CPUS:
+                raise ValueError(f"Threads must be between 1 and {CPUS}.")
+            if type(hash_mb) is not int or hash_mb not in HASH_CHOICES:
+                raise ValueError("Unsupported hash size.")
+            with SEARCH_SLOTS, Engine(self.server.binary, threads=threads, hash_mb=hash_mb,
                                       weights=self.server.weights) as engine:
+                for name, path in getattr(self.server, "nets", ()):
+                    engine.send(f"setoption name {name} value {path}")
                 with stop_on_disconnect(self.connection, engine) if infinite else nullcontext():
                     analyze(engine, state, seconds, count, self.server.lookup, self.emit)
         except (BrokenPipeError, ConnectionResetError):
@@ -288,7 +306,20 @@ def main():
     parser.add_argument("--engine", type=Path, help="Override engine binary path")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB,
                         help="SQLite game database for the opening explorer")
+    parser.add_argument("--threads", type=int, default=THREADS,
+                        help=f"Default search threads (the page can change it; max {CPUS})")
+    parser.add_argument("--hash", type=int, default=HASH_MB, choices=HASH_CHOICES, help="Default hash in MB")
+    parser.add_argument("--before-net", type=Path, help="Trained pre-drop TDNN net for analysis")
+    parser.add_argument("--six-net", type=Path, help="Trained post-drop TDNN net for analysis")
     args = parser.parse_args()
+    if not 1 <= args.threads <= CPUS:
+        parser.error(f"--threads must be between 1 and {CPUS}")
+    nets = []
+    for name, path in (("BeforeNNUE", args.before_net), ("SixNNUE", args.six_net)):
+        if path:
+            if not path.is_file():
+                parser.error(f"Net not found: {path}")
+            nets.append((name, str(path.resolve())))
     binary, weights = (args.engine or (BINARY if BINARY.exists() else FALLBACK_ENGINE)), None
     identity = None
     if args.champion:
@@ -318,8 +349,12 @@ def main():
             connection.close()
         webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return
+    server.threads, server.hash_mb, server.nets = args.threads, args.hash, nets
     with board_session(server, binary, weights, identity, db_path=args.db) as url:
-        print("Trapdoor Chess", url, flush=True)
+        print("Trapdoor Chess", url, f"| default {args.threads} threads, {args.hash} MB hash, {CPUS} cores",
+              flush=True)
+        for name, path in nets:
+            print(f"{name}: {path}", flush=True)
         if args.db.exists():
             print("Opening DB:", args.db, flush=True)
         if args.open:

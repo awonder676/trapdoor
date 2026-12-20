@@ -10,6 +10,10 @@ const storage = 'trapdoor-study-v1';
 let state, study=new Study(), selected, pieces={}, flipped=false, drag, paused=false;
 let currentRequest, searchRequest, explorerRequest, best, lineCount=3, toastTimer, busy=false;
 let lastSeconds='3', activeTab='moves';
+const layoutKey='trapdoor-layout-v1', engineKey='trapdoor-engine-v1';
+const readJSON=key=>{try {return JSON.parse(localStorage.getItem(key))||{};} catch {return {};}};
+const writeJSON=(key,value)=>{try {localStorage.setItem(key,JSON.stringify(value));} catch {}};
+let layout=readJSON(layoutKey), engineCfg=readJSON(engineKey), serverCfg=null;
 const turn = () => state.fen.split(' ')[1];
 const ply = fen => (Number(fen.split(' ')[5]) - 1) * 2 + (fen.split(' ')[1] === 'b');
 const freeChoice = Study.free;
@@ -384,8 +388,10 @@ async function analyse() {
     auto?(watching()?player+' to move':'Engine to move'):'Searching…');
   try {
     const seconds=$('seconds').value;
-    const response=await post('/analyse',{fen:state.start,moves:state.moves,mode:$('mode').value,
-      seconds:seconds==='infinite'?seconds:Number(seconds),lines:auto?1:lineCount},controller.signal);
+    const request={fen:state.start,moves:state.moves,mode:$('mode').value,
+      seconds:seconds==='infinite'?seconds:Number(seconds),lines:auto?1:lineCount};
+    if (serverCfg) Object.assign(request,{threads:engineThreads(),hash:engineHash()});
+    const response=await post('/analyse',request,controller.signal);
     const stream=response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer='';
     while (true) {
@@ -607,12 +613,110 @@ $('importForm').onsubmit=async e=>{
   } catch (error) { $('issue').textContent=error.message; }
 };
 document.addEventListener('keydown',e=>{
-  if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.target.tagName==='INPUT'
+      || e.metaKey || e.ctrlKey || e.altKey) return;
   const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
   if (key) {e.preventDefault();$(key).click();}
   if (e.key==='Escape') {selected=null;markSelection();}
 });
+// Layout: the board width is set by dragging the divider; the move list takes the rest.
+const wide=()=>window.innerWidth>960;
+function maxBoard() {
+  return Math.max(280,Math.min(window.innerHeight-130,window.innerWidth-40-35-14-36-340));
+}
+function applyLayout() {
+  const root=document.documentElement.style;
+  if (layout.board && wide()) root.setProperty('--board',Math.round(Math.min(Math.max(layout.board,280),maxBoard()))+'px');
+  else root.removeProperty('--board');
+  root.setProperty('--moves',(layout.font||14)+'px');
+}
+function resizeBoard(width) {
+  layout.board=Math.min(Math.max(width,280),maxBoard());
+  applyLayout();
+}
+$('split').addEventListener('pointerdown',e=>{
+  if (e.button!==0) return;
+  e.preventDefault();
+  $('split').setPointerCapture(e.pointerId);
+  $('split').classList.add('active');
+  const left=$('board').getBoundingClientRect().left;
+  const move=ev=>resizeBoard(ev.clientX-left-8);
+  const up=()=>{
+    $('split').classList.remove('active');
+    $('split').removeEventListener('pointermove',move);
+    writeJSON(layoutKey,layout);
+  };
+  $('split').addEventListener('pointermove',move);
+  $('split').addEventListener('pointerup',up,{once:true});
+  $('split').addEventListener('pointercancel',up,{once:true});
+});
+$('split').addEventListener('dblclick',()=>{delete layout.board; applyLayout(); writeJSON(layoutKey,layout);});
+$('split').addEventListener('keydown',e=>{
+  const step={ArrowLeft:-24,ArrowRight:24}[e.key];
+  if (!step) return;
+  e.preventDefault(); e.stopPropagation();
+  resizeBoard($('board').getBoundingClientRect().width+step);
+  writeJSON(layoutKey,layout);
+});
+function setFont(delta) {
+  layout.font=Math.min(30,Math.max(11,(layout.font||14)+delta));
+  applyLayout();
+  writeJSON(layoutKey,layout);
+  drawHistory();
+}
+$('smaller').onclick=()=>setFont(-1);
+$('bigger').onclick=()=>setFont(1);
+window.addEventListener('resize',applyLayout);
+applyLayout();
+
+// Engine settings: threads and hash are chosen here and sent with every search.
+const clampThreads=n=>Math.min(Math.max(1,Math.round(Number(n)||1)),serverCfg?serverCfg.cpus:1);
+const engineThreads=()=>clampThreads(engineCfg.threads ?? serverCfg.threads);
+const engineHash=()=>serverCfg.hash_choices.includes(engineCfg.hash)?engineCfg.hash:serverCfg.hash;
+function engineLabel() {
+  if (!serverCfg) return;
+  const h=engineHash();
+  $('engineCfgLabel').textContent=engineThreads()+' threads · '+(h>=1024?h/1024+' GB':h+' MB');
+  $('engineCfg').title='Engine settings: '+engineThreads()+' of '+serverCfg.cpus+' cores';
+}
+function setThreadsInput(n) {
+  $('threads').value=$('threadsRange').value=clampThreads(n);
+}
+$('threadsRange').oninput=()=>setThreadsInput($('threadsRange').value);
+$('threads').onchange=()=>setThreadsInput($('threads').value);
+document.querySelectorAll('[data-threads]').forEach(b=>b.onclick=()=>{
+  const cpus=serverCfg.cpus, v=b.dataset.threads;
+  setThreadsInput(v==='all'?cpus:v==='all-1'?cpus-1:v==='half'?cpus/2:Number(v));
+});
+$('engineCfg').onclick=()=>{
+  if (!serverCfg) {toast('Engine settings are unavailable. Restart serve.py.'); return;}
+  for (const id of ['threads','threadsRange']) $(id).max=serverCfg.cpus;
+  setThreadsInput(engineThreads());
+  $('cpuInfo').textContent='This machine has '+serverCfg.cpus+' cores';
+  $('hash').innerHTML=serverCfg.hash_choices.map(h=>'<option value="'+h+'">'+(h>=1024?h/1024+' GB':h+' MB')+'</option>').join('');
+  $('hash').value=String(engineHash());
+  $('netInfo').textContent=serverCfg.nets.length?'Loaded nets: '+serverCfg.nets.join(', '):'';
+  $('engineDialog').showModal();
+};
+$('engineForm').onsubmit=e=>{
+  e.preventDefault();
+  engineCfg={threads:clampThreads($('threads').value),hash:Number($('hash').value)};
+  writeJSON(engineKey,engineCfg);
+  $('engineDialog').close();
+  engineLabel();
+  paused=false;
+  analyse();
+};
+async function loadConfig() {
+  try {
+    const r=await fetch('/config');
+    if (r.ok) serverCfg=await r.json();
+  } catch {}
+  engineLabel();
+}
+
 async function init() {
+  await loadConfig();
   let saved;
   try {saved=JSON.parse(localStorage.getItem(storage));} catch {}
   if (Array.isArray(saved?.moves) && await loadGame(saved.fen,saved.moves,{index:saved.index,root:saved.root})) return;
