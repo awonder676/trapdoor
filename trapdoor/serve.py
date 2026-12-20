@@ -320,7 +320,8 @@ def main():
             if not path.is_file():
                 parser.error(f"Net not found: {path}")
             nets.append((name, str(path.resolve())))
-    binary, weights = (args.engine or (BINARY if BINARY.exists() else FALLBACK_ENGINE)), None
+    # Resolve so "./engine" is run from this folder, not looked up on PATH.
+    binary, weights = (args.engine or (BINARY if BINARY.exists() else FALLBACK_ENGINE)).resolve(), None
     identity = None
     if args.champion:
         try:

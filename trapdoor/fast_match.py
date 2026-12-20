@@ -30,7 +30,7 @@ SCORE_RE = re.compile(r"\bscore (cp|mate) (-?\d+)\b")
 
 class PersistentEngine:
     def __init__(self, binary, threads=1, hash_mb=64, overhead_ms=50, extra_options=None):
-        self.binary = Path(binary)
+        self.binary = Path(binary).resolve()  # "./engine" must not be looked up on PATH
         self.proc = subprocess.Popen(
             [str(self.binary)],
             stdin=subprocess.PIPE,
