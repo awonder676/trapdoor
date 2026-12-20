@@ -31,6 +31,7 @@
 #include "types.h"
 #include "variant.h"
 #include "movegen.h"
+#include "trapdoor_acc.h"
 
 namespace Stockfish {
 
@@ -355,6 +356,11 @@ class Position {
     // Used by NNUE
     StateInfo* state() const;
 
+    const int16_t* before_white_acc() const { return beforeWhite; }
+    const int16_t* before_black_acc() const { return beforeBlack; }
+    const int16_t* six_acc() const { return sixAcc; }
+    uint8_t        trapdoor_acc_mode() const { return accMode; }
+
     void put_piece(Piece pc, Square s, bool isPromoted = false, Piece unpromotedPc = NO_PIECE);
     void remove_piece(Square s);
 
@@ -364,6 +370,7 @@ class Position {
     void set_state(StateInfo* si) const;
     void set_check_info(StateInfo* si) const;
     void drop_rim(bool incremental = false);
+    void refresh_trapdoor_acc();
     void reset_checkers(StateInfo* si) const;
     bool legal_general(Move m) const;
     bool gives_check_general(Move m) const;
@@ -393,6 +400,12 @@ class Position {
     const Variant* var;
     bool           tsumeMode;
     bool           chess960;
+    alignas(32) int16_t beforeWhite[32];
+    alignas(32) int16_t beforeBlack[32];
+    alignas(32) int16_t sixAcc[48];
+    alignas(32) int16_t beforeWhiteBackup[32];
+    alignas(32) int16_t beforeBlackBackup[32];
+    uint8_t             accMode;
     int            pieceCountInHand[COLOR_NB][PIECE_TYPE_NB];
     int            virtualPieces;
     Bitboard       promotedPieces;
@@ -1354,6 +1367,13 @@ inline void Position::put_piece(Piece pc, Square s, bool isPromoted, Piece unpro
     if (isPromoted)
         promotedPieces |= s;
     unpromotedBoard[s] = unpromotedPc;
+    if (accMode == 1)
+    {
+        TrapdoorAcc::add32(beforeWhite, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, s)]);
+        TrapdoorAcc::add32(beforeBlack, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, s)]);
+    }
+    else if (accMode == 2)
+        TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
 }
 
 inline void Position::remove_piece(Square s) {
@@ -1368,6 +1388,13 @@ inline void Position::remove_piece(Square s) {
     psq -= PSQT::psq[pc][s];
     promotedPieces -= s;
     unpromotedBoard[s] = NO_PIECE;
+    if (accMode == 1)
+    {
+        TrapdoorAcc::sub32(beforeWhite, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, s)]);
+        TrapdoorAcc::sub32(beforeBlack, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, s)]);
+    }
+    else if (accMode == 2)
+        TrapdoorAcc::sub48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
 }
 
 inline void Position::move_piece(Square from, Square to) {
@@ -1384,6 +1411,22 @@ inline void Position::move_piece(Square from, Square to) {
         promotedPieces ^= fromTo;
     unpromotedBoard[to]   = unpromotedBoard[from];
     unpromotedBoard[from] = NO_PIECE;
+    if (from != to)
+    {
+        if (accMode == 1)
+        {
+            TrapdoorAcc::move32(beforeWhite,
+                                TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, from)],
+                                TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, to)]);
+            TrapdoorAcc::move32(beforeBlack,
+                                TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, from)],
+                                TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, to)]);
+        }
+        else if (accMode == 2)
+            TrapdoorAcc::move48(sixAcc,
+                                TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][from]].v,
+                                TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][to]].v);
+    }
 }
 
 inline void Position::do_move(Move m, StateInfo& newSt) { do_move(m, newSt, gives_check(m)); }

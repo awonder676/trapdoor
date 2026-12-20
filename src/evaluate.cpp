@@ -35,6 +35,7 @@
 #include "thread.h"
 #include "timeman.h"
 #include "trapdoor_weights.h"
+#include "trapdoor_acc.h"
 #include "uci.h"
 #include "incbin/incbin.h"
 
@@ -1182,27 +1183,52 @@ int tactics(const Position& pos, const Bitboard attacks[][PIECE_TYPE_NB], int pl
 int correction(const Position& pos, const Score* terms, const Bitboard attacks[][PIECE_TYPE_NB],
                const Bitboard* twice) {
     const int ply = TrapdoorPly - pos.plies_to_drop();
-    int16_t white[Width], black[Width];
-    std::copy_n(WhiteBias[ply], Width, white);
-    std::copy_n(BlackBias[ply], Width, black);
+    alignas(32) int16_t white[Width], black[Width];
     auto add = [&](int plane, Square square, int flip) {
         int index = 8 * int(rank_of(square)) + int(file_of(square));
-        const auto& w = Input[plane * 64 + index];
-        const auto& b = Input[flip * 64 + (index ^ 56)];
+        TrapdoorAcc::add32(white, Input[plane * 64 + index]);
+        TrapdoorAcc::add32(black, Input[flip * 64 + (index ^ 56)]);
+    };
+    if (pos.trapdoor_acc_mode() == 1)
+    {
+        TrapdoorAcc::add32_into(white, WhiteBias[ply], pos.before_white_acc());
+        TrapdoorAcc::add32_into(black, BlackBias[ply], pos.before_black_acc());
+#ifndef NDEBUG
+        int16_t refW[Width] = {}, refB[Width] = {};
+        for (Bitboard b = pos.pieces(); b;)
+        {
+            Square s  = pop_lsb(b);
+            Piece  pc = pos.piece_on(s);
+            int    pt = type_of(pc) == KING ? 5 : int(type_of(pc)) - 1;
+            int    idx = 8 * int(rank_of(s)) + int(file_of(s));
+            const auto& rw = Input[(int(color_of(pc)) * 6 + pt) * 64 + idx];
+            const auto& rb = Input[(int(~color_of(pc)) * 6 + pt) * 64 + (idx ^ 56)];
+            for (int i = 0; i < Width; ++i)
+            {
+                refW[i] += rw[i];
+                refB[i] += rb[i];
+            }
+        }
         for (int i = 0; i < Width; ++i)
         {
-            white[i] += w[i];
-            black[i] += b[i];
+            assert(pos.before_white_acc()[i] == refW[i]);
+            assert(pos.before_black_acc()[i] == refB[i]);
         }
-    };
-    for (Bitboard b = pos.pieces(); b;)
+#endif
+    }
+    else
     {
-        Square s = pop_lsb(b);
-        Piece pc = pos.piece_on(s);
-        int pt = type_of(pc) == KING ? 5 : int(type_of(pc)) - 1;
-        if (unsigned(pt) >= 6 || file_of(s) > FILE_H || rank_of(s) > RANK_8)
-            return 0;
-        add(int(color_of(pc)) * 6 + pt, s, int(~color_of(pc)) * 6 + pt);
+        std::copy_n(WhiteBias[ply], Width, white);
+        std::copy_n(BlackBias[ply], Width, black);
+        for (Bitboard b = pos.pieces(); b;)
+        {
+            Square s = pop_lsb(b);
+            Piece pc = pos.piece_on(s);
+            int pt = type_of(pc) == KING ? 5 : int(type_of(pc)) - 1;
+            if (unsigned(pt) >= 6 || file_of(s) > FILE_H || rank_of(s) > RANK_8)
+                return 0;
+            add(int(color_of(pc)) * 6 + pt, s, int(~color_of(pc)) * 6 + pt);
+        }
     }
     if constexpr (Planes > 12)
         for (Color c : {WHITE, BLACK})
@@ -1215,13 +1241,17 @@ int correction(const Position& pos, const Score* terms, const Bitboard attacks[]
                     add(14 + int(c), pop_lsb(b), 14 + int(~c));
         }
 
-    int sum = 0;
+    int sum = TrapdoorAcc::screlu_dot_before(white, black, Head);
+#ifndef NDEBUG
+    int scalarSum = 0;
     for (int i = 0; i < Width; ++i)
     {
         int w = std::clamp<int>(white[i], 0, 256);
         int b = std::clamp<int>(black[i], 0, 256);
-        sum += Head[i] * (w * w - b * b);
+        scalarSum += Head[i] * (w * w - b * b);
     }
+    assert(sum == scalarSum);
+#endif
     int extras = tactics(pos, attacks, ply);
     for (int i = 0; i < 8; ++i)
         extras += mg_value(terms[i]) * Terms[ply][i] + eg_value(terms[i]) * Terms[ply][i + 8];
@@ -1485,59 +1515,46 @@ Value Evaluation<T>::winnable(Score score) const {
 // preserve horizontal symmetry without choosing a preferred king file.
 namespace Six {
 using namespace TrapdoorWeights::Six;
-
-struct alignas(16) Block {
-    int16_t v[4 * Width];
-};
-
-// All four perspectives become a single contiguous add per piece.
-struct Table {
-    uint16_t index[PIECE_NB][SQUARE_NB] = {};
-    Block pieces[432] = {};
-    Block bias = {};
-    Block head = {};
-    constexpr Table() {
-        for (int j = 0; j < 4 * Width; ++j)
-        {
-            bias.v[j] = Bias[j % Width];
-            head.v[j] = j < 2 * Width ? Head[j % Width] : -Head[j % Width];
-        }
-        for (int k = 0; k < 432; ++k)
-        {
-            int other = (k / 36 + 6) % 12 * 36;
-            int r = k % 36 / 6, f = k % 6;
-            int p = k / 36;
-            Piece pc = make_piece(p < 6 ? WHITE : BLACK,
-                                  p % 6 == 5 ? KING : PieceType(p % 6 + 1));
-            index[pc][make_square(File(f + 1), Rank(r + 1))] = k;
-            for (int i = 0; i < Width; ++i)
-            {
-                pieces[k].v[i]             = Weights[k][i];
-                pieces[k].v[Width + i]     = Weights[k - f + 5 - f][i];
-                pieces[k].v[2 * Width + i] = Weights[other + 6 * (5 - r) + f][i];
-                pieces[k].v[3 * Width + i] = Weights[other + 6 * (5 - r) + 5 - f][i];
-            }
-        }
-    }
-};
-
-constexpr Table Lookup;
+using TrapdoorAcc::Six::Block;
+using TrapdoorAcc::Six::Lookup;
 
 int correction(const Position& pos) {
-    Block total = Lookup.bias;
-    for (Bitboard b = pos.pieces(WHITE) | pos.pieces(BLACK); b;)
+    int sum;
+    if (pos.trapdoor_acc_mode() == 2)
     {
-        Square s = pop_lsb(b);
-        int index = Lookup.index[pos.piece_on(s)][s];
+#ifndef NDEBUG
+        Block ref = Lookup.bias;
+        for (Bitboard b = pos.pieces(WHITE) | pos.pieces(BLACK); b;)
+        {
+            Square s     = pop_lsb(b);
+            int    index = Lookup.index[pos.piece_on(s)][s];
+            for (int j = 0; j < 4 * Width; ++j)
+                ref.v[j] += Lookup.pieces[index].v[j];
+        }
         for (int j = 0; j < 4 * Width; ++j)
-            total.v[j] += Lookup.pieces[index].v[j];
+            assert(pos.six_acc()[j] == ref.v[j]);
+#endif
+        sum = TrapdoorAcc::screlu_dot_six(pos.six_acc(), Lookup.head.v);
+#ifndef NDEBUG
+        int scalarSum = 0;
+        for (int j = 0; j < 4 * Width; ++j)
+        {
+            int a = std::clamp(int(pos.six_acc()[j]), 0, 256);
+            scalarSum += a * a * Lookup.head.v[j];
+        }
+        assert(sum == scalarSum);
+#endif
     }
-
-    int sum = 0;
-    for (int j = 0; j < 4 * Width; ++j)
+    else
     {
-        int a = std::clamp(int(total.v[j]), 0, 256);
-        sum += a * a * Lookup.head.v[j];
+        Block total = Lookup.bias;
+        for (Bitboard b = pos.pieces(WHITE) | pos.pieces(BLACK); b;)
+        {
+            Square s     = pop_lsb(b);
+            int    index = Lookup.index[pos.piece_on(s)][s];
+            TrapdoorAcc::add48(total.v, Lookup.pieces[index].v);
+        }
+        sum = TrapdoorAcc::screlu_dot_six(total.v, Lookup.head.v);
     }
 
     // 200 engine units per output, averaged over two mirrors, with 90% blending.

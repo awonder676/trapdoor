@@ -523,10 +523,43 @@ Position& Position::set(
     tsumeMode  = Options["TsumeMode"];
     thisThread = th;
     set_state(st);
+    refresh_trapdoor_acc();
 
     assert(pos_is_ok());
 
     return *this;
+}
+
+void Position::refresh_trapdoor_acc() {
+    if (!var || !var->fastTrapdoor)
+    {
+        accMode = 0;
+        return;
+    }
+    if (st->wallSquares == 0)
+    {
+        std::memset(beforeWhite, 0, sizeof(beforeWhite));
+        std::memset(beforeBlack, 0, sizeof(beforeBlack));
+        for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+        {
+            Square s  = pop_lsb(b);
+            Piece  pc = piece_on(s);
+            TrapdoorAcc::add32(beforeWhite, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, s)]);
+            TrapdoorAcc::add32(beforeBlack, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, s)]);
+        }
+        accMode = 1;
+    }
+    else
+    {
+        std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
+        for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+        {
+            Square s  = pop_lsb(b);
+            Piece  pc = piece_on(s);
+            TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+        }
+        accMode = 2;
+    }
 }
 
 
@@ -1364,6 +1397,12 @@ void Position::drop_rim(bool incremental) {
     const Bitboard oldEp = st->epSquares;
     if (incremental)
     {
+        if (accMode == 1)
+        {
+            std::memcpy(beforeWhiteBackup, beforeWhite, sizeof(beforeWhite));
+            std::memcpy(beforeBlackBackup, beforeBlack, sizeof(beforeBlack));
+            accMode = 0;
+        }
         // do_move has already advanced the countdown and the piece keys.
         st->key ^= Zobrist::fallenRim ^ Zobrist::castling[st->castlingRights]
                  ^ Zobrist::castling[NO_CASTLING];
@@ -1399,8 +1438,21 @@ void Position::drop_rim(bool incremental) {
                             & pieces(sideToMove, PAWN)))
         st->epSquares = 0;
     if (incremental)
+    {
         for (Bitboard b = oldEp ^ st->epSquares; b;)
             st->key ^= Zobrist::enpassant[file_of(pop_lsb(b))];
+        if (var->fastTrapdoor)
+        {
+            std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
+            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            {
+                Square s  = pop_lsb(b);
+                Piece  pc = piece_on(s);
+                TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+            }
+            accMode = 2;
+        }
+    }
 }
 
 /// Position::do_move() makes a move, and saves all information necessary
@@ -1886,12 +1938,20 @@ void Position::undo_move(Move m) {
     byTypeBB[ALL_PIECES] ^= st->wallSquares ^ st->previous->wallSquares;
     if (trapdoor() && gamePly == TrapdoorPly)
     {
+        if (var->fastTrapdoor)
+            accMode = 0;
         st->wallSquares = 0;
         for (Bitboard b = st->rimBycatch; b;)
         {
             Square s = pop_lsb(b);
             if (Piece fallen = rimSaved[s])
                 put_piece(fallen, s);
+        }
+        if (var->fastTrapdoor)
+        {
+            std::memcpy(beforeWhite, beforeWhiteBackup, sizeof(beforeWhite));
+            std::memcpy(beforeBlack, beforeBlackBackup, sizeof(beforeBlack));
+            accMode = 1;
         }
         pc = piece_on(to);
     }
