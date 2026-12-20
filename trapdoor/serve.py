@@ -29,7 +29,33 @@ WEB = Path(__file__).with_name("web")
 FILES = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
          "/board.js": ("board.js", "text/javascript"), "/study.js": ("study.js", "text/javascript"),
          "/pieces.svg": ("pieces.svg", "image/svg+xml")}
-CPUS = os.cpu_count() or 1
+def available_cpus():
+    """Cores this process may use: affinity and container CPU quota, not the whole host.
+
+    On rented containers os.cpu_count() reports every host core (e.g. 384) even when the
+    quota allows 96, and oversubscribing threads slows the search down."""
+    n = os.cpu_count() or 1
+    try:
+        n = min(n, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    for path in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"):
+        try:
+            text = Path(path).read_text().split()
+            if path.endswith("cpu.max"):
+                quota, period = text[0], text[1]
+            else:
+                quota = text[0]
+                period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text().split()[0]
+            if quota not in ("max", "-1"):
+                n = min(n, max(1, int(quota) // int(period)))
+            break
+        except (OSError, ValueError, IndexError):
+            continue
+    return n
+
+
+CPUS = available_cpus()
 THREADS = min(CPUS, 4)  # default; the page or --threads can raise it up to every core
 HASH_MB = 128
 HASH_CHOICES = (16, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384)
