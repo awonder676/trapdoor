@@ -74,8 +74,10 @@ class Thread {
     LowPlyHistory         lowPlyHistory;
     CapturePieceToHistory captureHistory;
     ContinuationHistory   continuationHistory[2][2];
-    int16_t               pawnCorrHist[2][COLOR_NB][16384];
-    int16_t               materialCorrHist[2][COLOR_NB][16384];
+#ifdef TDC_CORR_POST
+    int16_t               pawnCorrHist[COLOR_NB][16384];
+    int16_t               materialCorrHist[COLOR_NB][16384];
+#endif
     Score                 trend;
 };
 

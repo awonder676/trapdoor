@@ -66,8 +66,10 @@ void Thread::clear() {
     mainHistory.fill(0);
     lowPlyHistory.fill(0);
     captureHistory.fill(0);
+#ifdef TDC_CORR_POST
     std::memset(pawnCorrHist, 0, sizeof(pawnCorrHist));
     std::memset(materialCorrHist, 0, sizeof(materialCorrHist));
+#endif
 
     for (bool inCheck : {false, true})
         for (StatsType c : {NoCaptures, Captures})

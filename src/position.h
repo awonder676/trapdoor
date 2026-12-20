@@ -497,8 +497,12 @@ inline PieceSet Position::promotion_piece_types(Color c) const {
 }
 
 inline bool Position::sittuyin_promotion() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->sittuyinPromotion;
+#endif
 }
 
 inline int Position::promotion_limit(PieceType pt) const {
@@ -522,18 +526,30 @@ inline bool Position::mandatory_pawn_promotion() const {
 }
 
 inline bool Position::mandatory_piece_promotion() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->mandatoryPiecePromotion;
+#endif
 }
 
 inline bool Position::piece_demotion() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->pieceDemotion;
+#endif
 }
 
 inline bool Position::blast_on_capture() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->blastOnCapture;
+#endif
 }
 
 inline PieceSet Position::blast_immune_types() const {
@@ -645,13 +661,21 @@ inline int Position::nnue_king_square_index(Square ksq) const {
 }
 
 inline bool Position::checking_permitted() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return true;
+#else
     assert(var != nullptr);
     return var->checking;
+#endif
 }
 
 inline bool Position::free_drops() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->freeDrops;
+#endif
 }
 
 inline bool Position::fast_attacks() const {
@@ -670,8 +694,12 @@ inline bool Position::drop_checks() const {
 }
 
 inline bool Position::must_capture() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->mustCapture;
+#endif
 }
 
 inline bool Position::has_capture() const {
@@ -684,18 +712,30 @@ inline bool Position::must_drop() const {
 }
 
 inline bool Position::piece_drops() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->pieceDrops;
+#endif
 }
 
 inline bool Position::drop_loop() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->dropLoop;
+#endif
 }
 
 inline bool Position::captures_to_hand() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->capturesToHand;
+#endif
 }
 
 inline bool Position::first_rank_pawn_drops() const {
@@ -829,8 +869,12 @@ inline bool Position::drop_opposite_colored_bishop() const {
 }
 
 inline bool Position::drop_promoted() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->dropPromoted;
+#endif
 }
 
 inline PieceType Position::drop_no_doubled() const {
@@ -854,18 +898,30 @@ inline bool Position::immobility_illegal() const {
 }
 
 inline bool Position::gating() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->gating;
+#endif
 }
 
 inline bool Position::walling() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->wallingRule != NO_WALLING;
+#endif
 }
 
 inline WallingRule Position::walling_rule() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return NO_WALLING;
+#else
     assert(var != nullptr);
     return var->wallingRule;
+#endif
 }
 
 inline bool Position::wall_or_move() const {
@@ -879,13 +935,21 @@ inline Bitboard Position::walling_region(Color c) const {
 }
 
 inline bool Position::seirawan_gating() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->seirawanGating;
+#endif
 }
 
 inline bool Position::cambodian_moves() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->cambodianMoves;
+#endif
 }
 
 inline Bitboard Position::diagonal_lines() const {
@@ -894,13 +958,23 @@ inline Bitboard Position::diagonal_lines() const {
 }
 
 inline bool Position::pass(Color c) const {
+#ifdef TDC_FAST_CONSTEXPR
+    (void)c;
+    return false;
+#else
     assert(var != nullptr);
     return var->pass[c] || var->passOnStalemate[c];
+#endif
 }
 
 inline bool Position::pass_on_stalemate(Color c) const {
+#ifdef TDC_FAST_CONSTEXPR
+    (void)c;
+    return false;
+#else
     assert(var != nullptr);
     return var->passOnStalemate[c];
+#endif
 }
 
 inline Bitboard Position::promoted_soldiers(Color) const {
@@ -908,8 +982,12 @@ inline Bitboard Position::promoted_soldiers(Color) const {
 }
 
 inline bool Position::makpong() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->makpongRule;
+#endif
 }
 
 inline int Position::n_move_rule() const {
@@ -923,8 +1001,12 @@ inline int Position::n_fold_rule() const {
 }
 
 inline EnclosingRule Position::flip_enclosed_pieces() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return NO_ENCLOSING;
+#else
     assert(var != nullptr);
     return var->flipEnclosedPieces;
+#endif
 }
 
 inline Value Position::stalemate_value(int ply) const {
@@ -938,24 +1020,41 @@ inline Value Position::checkmate_value(int ply) const {
 }
 
 inline Value Position::extinction_value(int ply) const {
+#ifdef TDC_FAST_CONSTEXPR
+    (void)ply;
+    return VALUE_NONE;
+#else
     assert(var != nullptr);
     return convert_mate_value(var->extinctionValue, ply);
+#endif
 }
 
 inline bool Position::extinction_claim() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->extinctionClaim;
+#endif
 }
 
 inline PieceSet Position::extinction_piece_types() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return NO_PIECE_SET;
+#else
     assert(var != nullptr);
     return var->extinctionPieceTypes;
+#endif
 }
 
 inline bool Position::extinction_single_piece() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->extinctionValue == -VALUE_MATE
         && (var->extinctionPieceTypes & ~piece_set(ALL_PIECES));
+#endif
 }
 
 inline int Position::extinction_piece_count() const {
@@ -979,8 +1078,13 @@ inline PieceType Position::flag_piece(Color c) const {
 }
 
 inline Bitboard Position::flag_region(Color c) const {
+#ifdef TDC_FAST_CONSTEXPR
+    (void)c;
+    return 0;
+#else
     assert(var != nullptr);
     return var->flagRegion[c];
+#endif
 }
 
 inline bool Position::flag_move() const {
@@ -1013,13 +1117,21 @@ inline bool Position::flag_reached(Color c) const {
 }
 
 inline bool Position::check_counting() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return false;
+#else
     assert(var != nullptr);
     return var->checkCounting;
+#endif
 }
 
 inline int Position::connect_n() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return 0;
+#else
     assert(var != nullptr);
     return var->connectN;
+#endif
 }
 
 inline PieceSet Position::connect_piece_types() const {
@@ -1046,25 +1158,41 @@ inline const std::vector<Direction>& Position::getConnectDirections() const {
 }
 
 inline int Position::connect_nxn() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return 0;
+#else
     assert(var != nullptr);
     return var->connectNxN;
+#endif
 }
 
 inline int Position::collinear_n() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return 0;
+#else
     assert(var != nullptr);
     return var->collinearN;
+#endif
 }
 
 inline CheckCount Position::checks_remaining(Color) const { return CheckCount(0); }
 
 inline MaterialCounting Position::material_counting() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return NO_MATERIAL_COUNTING;
+#else
     assert(var != nullptr);
     return var->materialCounting;
+#endif
 }
 
 inline CountingRule Position::counting_rule() const {
+#ifdef TDC_FAST_CONSTEXPR
+    return NO_COUNTING;
+#else
     assert(var != nullptr);
     return var->countingRule;
+#endif
 }
 
 inline bool Position::is_immediate_game_end() const {

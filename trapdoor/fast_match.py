@@ -278,11 +278,16 @@ def main():
     parser.add_argument("--hash", type=int, default=64)
     parser.add_argument("--overhead", type=int, default=50)
     parser.add_argument("--suite", choices=("legacy", "dev", "confirm", "time", "deep"), default="dev")
+    parser.add_argument("--book", type=Path, help="JSON opening book from make_book.py (overrides --suite)")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
 
     base_ms, inc_ms = parse_tc(args.tc)
-    all_openings = opening_set(args.suite)
+    if args.book:
+        book_entries = json.loads(args.book.read_text())
+        all_openings = [e["moves"] if isinstance(e, dict) else str(e) for e in book_entries]
+    else:
+        all_openings = opening_set(args.suite)
     openings = [all_openings[i % len(all_openings)] for i in range(args.pairs)]
 
     # Pre-spawn persistent engine pairs into a worker pool queue
@@ -299,7 +304,8 @@ def main():
     print_lock = threading.Lock()
     print(
         f"Starting {args.pairs} pairs ({2 * args.pairs} games): "
-        f"{args.cand.name} vs {args.base.name} | TC={args.tc} | Hash={args.hash}MB | Jobs={args.jobs} | Suite={args.suite}",
+        f"{args.cand.name} vs {args.base.name} | TC={args.tc} | Hash={args.hash}MB | Jobs={args.jobs} | "
+        f"Book={args.book.name if args.book else args.suite}",
         flush=True,
     )
     t_start = perf_counter()
