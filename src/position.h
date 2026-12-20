@@ -32,8 +32,6 @@
 #include "variant.h"
 #include "movegen.h"
 
-#include "nnue/nnue_accumulator.h"
-
 namespace Stockfish {
 
 constexpr int TrapdoorPly = 24;
@@ -89,11 +87,7 @@ struct StateInfo {
     bool       pass;
     Move       move;
     int        repetition;
-    Bitboard   rimBycatch;  // Saved entries in unpromotedBycatch for a Trapdoor fall
-
-    // Used by NNUE
-    Eval::NNUE::Accumulator accumulator;
-    DirtyPiece              dirtyPiece;
+    Bitboard   rimBycatch;  // Saved entries in rimSaved for a Trapdoor fall
 };
 
 
@@ -400,6 +394,7 @@ class Position {
     // Data members
     Piece      board[SQUARE_NB];
     Piece      unpromotedBoard[SQUARE_NB];
+    Piece      rimSaved[SQUARE_NB];
     Bitboard   byTypeBB[PIECE_TYPE_NB];
     Bitboard   byColorBB[COLOR_NB];
     int        pieceCount[PIECE_NB];

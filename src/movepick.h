@@ -149,7 +149,6 @@ class MovePicker {
    public:
     MovePicker(const MovePicker&)            = delete;
     MovePicker& operator=(const MovePicker&) = delete;
-    ~MovePicker();
     MovePicker(const Position&, Move, Value, const GateHistory*, const CapturePieceToHistory*);
     MovePicker(const Position&,
                Move,
@@ -193,10 +192,7 @@ class MovePicker {
     Value                        threshold;
     Depth                        depth;
     int                          ply;
-    // Move buffer taken from a per-thread pool. Keeping it off the stack bounds
-    // the per-frame stack usage of the recursive search, which would otherwise
-    // overflow the 8MB thread stack in deep searches when MAX_MOVES is large.
-    ExtMove* moves;
+    ExtMove                      moves[MAX_MOVES];
 };
 
 }  // namespace Stockfish

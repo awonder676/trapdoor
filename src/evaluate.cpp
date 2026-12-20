@@ -64,127 +64,22 @@ const Variant* currentNnueVariant;
 
 namespace Eval {
 
-bool   useNNUE;
 bool   isChessVariant   = true;
 string eval_file_loaded = "None";
 
-/// NNUE::init() tries to load a NNUE network at startup time, or when the engine
-/// receives a UCI command "setoption name EvalFile value nn-[a-z0-9]{12}.nnue"
-/// The name of the NNUE network is always retrieved from the EvalFile option.
-/// We search the given network in three locations: internally (the default
-/// network may be embedded in the binary), in the active working directory and
-/// in the engine directory. Distro packagers may define the DEFAULT_NNUE_DIRECTORY
-/// variable to have the engine search in a special directory in their distro.
+void NNUE::init() {}
 
-void NNUE::init() {
-
-    useNNUE = Options["Use NNUE"];
-    if (!useNNUE)
-        return;
-
-    string eval_file = string(Options["EvalFile"]);
-
-    // Restrict NNUE usage to corresponding variant
-    // Support multiple variant networks separated by semicolon(Windows)/colon(Unix)
-    stringstream ss(eval_file);
-    string       variant = string(Options["UCI_Variant"]);
-    useNNUE              = false;
-    while (getline(ss, eval_file, UCI::SepChar))
-    {
-        string basename  = eval_file.substr(eval_file.find_last_of("\\/") + 1);
-        string nnueAlias = variants.find(variant)->second->nnueAlias;
-        if (basename.rfind(variant, 0) != string::npos
-            || (!nnueAlias.empty() && basename.rfind(nnueAlias, 0) != string::npos))
-        {
-            useNNUE = true;
-            break;
-        }
-    }
-    if (!useNNUE)
-        return;
-
-    currentNnueVariant = variants.find(variant)->second;
-
-#if defined(DEFAULT_NNUE_DIRECTORY)
-    #define stringify2(x) #x
-    #define stringify(x) stringify2(x)
-    vector<string> dirs = {"<internal>", "", CommandLine::binaryDirectory,
-                           stringify(DEFAULT_NNUE_DIRECTORY)};
-#else
-    vector<string> dirs = {"<internal>", "", CommandLine::binaryDirectory};
-#endif
-
-    for (string directory : dirs)
-        if (eval_file_loaded != eval_file)
-        {
-            if (directory != "<internal>")
-            {
-                ifstream stream(directory + eval_file, ios::binary);
-                if (load_eval(eval_file, stream))
-                    eval_file_loaded = eval_file;
-            }
-
-            if (directory == "<internal>" && eval_file == EvalFileDefaultName)
-            {
-                // C++ way to prepare a buffer for a memory stream
-                class MemoryBuffer: public basic_streambuf<char> {
-                   public:
-                    MemoryBuffer(char* p, size_t n) {
-                        setg(p, p, p + n);
-                        setp(p, p + n);
-                    }
-                };
-
-                MemoryBuffer buffer(
-                  const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
-                  size_t(gEmbeddedNNUESize));
-
-                istream stream(&buffer);
-                if (load_eval(eval_file, stream))
-                    eval_file_loaded = eval_file;
-            }
-        }
-}
-
-/// NNUE::verify() verifies that the last net used was loaded successfully
 void NNUE::verify() {
-
-    string eval_file = string(Options["EvalFile"]);
-
-    if (useNNUE && eval_file.find(eval_file_loaded) == string::npos)
-    {
-        UCI::OptionsMap defaults;
-        UCI::init(defaults);
-
-        string msg1 =
-          "If the UCI option \"Use NNUE\" is set to true, network evaluation parameters compatible with the engine must be available.";
-        string msg2 = "The option is set to true, but the network file " + eval_file
-                    + " was not loaded successfully.";
-        string msg3 =
-          "The UCI option EvalFile might need to specify the full path, including the directory name, to the network file.";
-        string msg4 =
-          "The default net can be downloaded from: https://tests.stockfishchess.org/api/nn/"
-          + string(defaults["EvalFile"]);
-        string msg5 = "The engine will be terminated now.";
-
-        sync_cout << "info string ERROR: " << msg1 << sync_endl;
-        sync_cout << "info string ERROR: " << msg2 << sync_endl;
-        sync_cout << "info string ERROR: " << msg3 << sync_endl;
-        sync_cout << "info string ERROR: " << msg4 << sync_endl;
-        sync_cout << "info string ERROR: " << msg5 << sync_endl;
-
-        exit(EXIT_FAILURE);
-    }
-
     if (CurrentProtocol != XBOARD)
-    {
-        if (useNNUE)
-            sync_cout << "info string NNUE evaluation using " << eval_file_loaded << " enabled"
-                      << sync_endl;
-        else
-            sync_cout << "info string classical evaluation enabled" << sync_endl;
-    }
+        sync_cout << "info string classical evaluation enabled" << sync_endl;
 }
+
+bool NNUE::load_eval(std::string, std::istream&) { return false; }
+bool NNUE::save_eval(std::ostream&) { return false; }
+bool NNUE::save_eval(const std::optional<std::string>&) { return false; }
+Value NNUE::evaluate(const Position&, bool) { return VALUE_ZERO; }
+std::string NNUE::trace(Position&) { return ""; }
+
 }
 
 namespace Trace {

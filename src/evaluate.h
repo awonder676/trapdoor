@@ -35,7 +35,7 @@ namespace Eval {
 std::string trace(Position& pos);
 Value       evaluate(const Position& pos);
 
-extern bool useNNUE;
+constexpr bool useNNUE = false;
 // Whether UCI_Variant is chess, cached to avoid option lookups in the evaluation
 extern bool        isChessVariant;
 extern std::string eval_file_loaded;

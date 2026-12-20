@@ -124,7 +124,6 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
     if (int(Tablebases::MaxCardinality) >= popcount(pos.pieces()) && !pos.can_castle(ANY_CASTLING))
     {
         StateInfo st;
-        ASSERT_ALIGNED(&st, Eval::NNUE::CacheLineSize);
 
         Position p;
         p.set(pos.variant(), pos.fen(), pos.is_chess960(), &st, pos.this_thread());
@@ -1890,7 +1889,7 @@ void Position::drop_rim(bool incremental) {
     {
         Square s = pop_lsb(b);
         Piece pc = piece_on(s);
-        st->unpromotedBycatch[s] = pc;
+        rimSaved[s] = pc;
         if (!pc)
             continue;
         remove_piece(s);
@@ -1953,8 +1952,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         // The turn, draw clock and any en passant right survive this choice.
         st->pliesFromNull = st->repetition = 0;
         st->capturedPiece = NO_PIECE;
-        st->accumulator.computed[WHITE] = st->accumulator.computed[BLACK] = false;
-        st->dirtyPiece.dirty_num = 0;
         set_state(st);
         st->move = m;
         return;
@@ -1967,12 +1964,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     ++st->pliesFromNull;
     if (st->countingLimit)
         ++st->countingPly;
-
-    // Used by NNUE
-    st->accumulator.computed[WHITE] = false;
-    st->accumulator.computed[BLACK] = false;
-    auto& dp                        = st->dirtyPiece;
-    dp.dirty_num                    = 1;
 
     Color  us       = sideToMove;
     Color  them     = ~us;
@@ -2049,7 +2040,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         }
         st->capturedPiece = captured;
         st->flippedPieces = 0;
-        dp.dirty_num = 0;
         goto finish_move;
     }
 
@@ -2090,14 +2080,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         else
             st->nonPawnMaterial[them] -= PieceValue[MG][captured];
 
-        if (Eval::useNNUE)
-        {
-            dp.dirty_num = 2;  // 1 piece moved, 1 piece captured
-            dp.piece[1]  = captured;
-            dp.from[1]   = capsq;
-            dp.to[1]     = SQ_NONE;
-        }
-
         // Update board and piece lists
         bool  capturedPromoted   = is_promoted(capsq);
         Piece unpromotedCaptured = unpromoted_piece_on(capsq);
@@ -2118,15 +2100,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                 int n = pieceCountInHand[color_of(pieceToHand)][type_of(pieceToHand)];
                 k ^= Zobrist::hand(pieceToHand, n - 1) ^ Zobrist::hand(pieceToHand, n);
             }
-
-            if (Eval::useNNUE)
-            {
-                dp.handPiece[1] = pieceToHand;
-                dp.handCount[1] = pieceCountInHand[color_of(pieceToHand)][type_of(pieceToHand)];
-            }
         }
-        else if (Eval::useNNUE)
-            dp.handPiece[1] = NO_PIECE;
 
         // Update material hash key and prefetch access to materialTable
         k ^= Zobrist::psq[captured][capsq];
@@ -2235,16 +2209,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     // Move the piece. The tricky Chess960 castling is handled earlier
     if (type_of(m) == DROP)
     {
-        if (Eval::useNNUE)
-        {
-            // Add drop piece
-            dp.piece[0]     = pc;
-            dp.handPiece[0] = make_piece(us, in_hand_piece_type(m));
-            dp.handCount[0] = pieceCountInHand[us][in_hand_piece_type(m)];
-            dp.from[0]      = SQ_NONE;
-            dp.to[0]        = to;
-        }
-
         int oldCastlingRights = st->castlingRights;
         drop_piece(make_piece(us, in_hand_piece_type(m)), pc, to);
         st->materialKey ^= Zobrist::psq[pc][pieceCount[pc] - 1];
@@ -2283,13 +2247,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     }
     else if (type_of(m) != CASTLING)
     {
-        if (Eval::useNNUE)
-        {
-            dp.piece[0] = pc;
-            dp.from[0]  = from;
-            dp.to[0]    = to;
-        }
-
         move_piece(from, to);
     }
 
@@ -2307,18 +2264,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
             st->promotionPawn = piece_on(to);
             remove_piece(to);
             put_piece(promotion, to, true, type_of(m) == PIECE_PROMOTION ? pc : NO_PIECE);
-
-            if (Eval::useNNUE)
-            {
-                // Promoting pawn to SQ_NONE, promoted piece from SQ_NONE
-                dp.to[0]                   = SQ_NONE;
-                dp.handPiece[0]            = NO_PIECE;
-                dp.piece[dp.dirty_num]     = promotion;
-                dp.handPiece[dp.dirty_num] = NO_PIECE;
-                dp.from[dp.dirty_num]      = SQ_NONE;
-                dp.to[dp.dirty_num]        = to;
-                dp.dirty_num++;
-            }
 
             // Update hash keys
             k ^= Zobrist::psq[pc][to] ^ Zobrist::psq[promotion][to];
@@ -2366,18 +2311,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         remove_piece(to);
         put_piece(promotion, to, true, type_of(m) == PIECE_PROMOTION ? pc : NO_PIECE);
 
-        if (Eval::useNNUE)
-        {
-            // Promoting piece to SQ_NONE, promoted piece from SQ_NONE
-            dp.to[0]                   = SQ_NONE;
-            dp.handPiece[0]            = NO_PIECE;
-            dp.piece[dp.dirty_num]     = promotion;
-            dp.handPiece[dp.dirty_num] = NO_PIECE;
-            dp.from[dp.dirty_num]      = SQ_NONE;
-            dp.to[dp.dirty_num]        = to;
-            dp.dirty_num++;
-        }
-
         // Update hash keys
         k ^= Zobrist::psq[pc][to] ^ Zobrist::psq[promotion][to];
         st->materialKey ^=
@@ -2392,18 +2325,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 
         remove_piece(to);
         put_piece(demotion, to);
-
-        if (Eval::useNNUE)
-        {
-            // Demoting piece to SQ_NONE, demoted piece from SQ_NONE
-            dp.to[0]                   = SQ_NONE;
-            dp.handPiece[0]            = NO_PIECE;
-            dp.piece[dp.dirty_num]     = demotion;
-            dp.handPiece[dp.dirty_num] = NO_PIECE;
-            dp.from[dp.dirty_num]      = SQ_NONE;
-            dp.to[dp.dirty_num]        = to;
-            dp.dirty_num++;
-        }
 
         // Update hash keys
         k ^= Zobrist::psq[pc][to] ^ Zobrist::psq[demotion][to];
@@ -2432,17 +2353,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     {
         Square gate         = gating_square(m);
         Piece  gating_piece = make_piece(us, gating_type(m));
-
-        if (Eval::useNNUE)
-        {
-            // Add gating piece
-            dp.piece[dp.dirty_num]     = gating_piece;
-            dp.handPiece[dp.dirty_num] = gating_piece;
-            dp.handCount[dp.dirty_num] = pieceCountInHand[us][gating_type(m)];
-            dp.from[dp.dirty_num]      = SQ_NONE;
-            dp.to[dp.dirty_num]        = gate;
-            dp.dirty_num++;
-        }
 
         put_piece(gating_piece, gate);
         if (!free_drops())
@@ -2502,15 +2412,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
             if (type_of(bpc) != PAWN)
                 st->nonPawnMaterial[bc] -= PieceValue[MG][bpc];
 
-            if (Eval::useNNUE)
-            {
-                dp.piece[dp.dirty_num]     = bpc;
-                dp.handPiece[dp.dirty_num] = NO_PIECE;
-                dp.from[dp.dirty_num]      = bsq;
-                dp.to[dp.dirty_num]        = SQ_NONE;
-                dp.dirty_num++;
-            }
-
             // Update board and piece lists
             // In order to not have to store the values of both board and unpromotedBoard,
             // demote promoted pieces, but keep promoted pawns as promoted,
@@ -2534,13 +2435,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                 {
                     int n = pieceCountInHand[color_of(pieceToHand)][type_of(pieceToHand)];
                     k ^= Zobrist::hand(pieceToHand, n - 1) ^ Zobrist::hand(pieceToHand, n);
-                }
-
-                if (Eval::useNNUE)
-                {
-                    dp.handPiece[dp.dirty_num - 1] = pieceToHand;
-                    dp.handCount[dp.dirty_num - 1] =
-                      pieceCountInHand[color_of(pieceToHand)][type_of(pieceToHand)];
                 }
             }
 
@@ -2700,7 +2594,7 @@ void Position::undo_move(Move m) {
         for (Bitboard b = st->rimBycatch; b;)
         {
             Square s = pop_lsb(b);
-            if (Piece fallen = st->unpromotedBycatch[s])
+            if (Piece fallen = rimSaved[s])
                 put_piece(fallen, s, st->promotedBycatch & s);
         }
         pc = piece_on(to);
@@ -2854,18 +2748,6 @@ void Position::do_castling(Color us, Square from, Square& to, Square& rfrom, Squ
     Piece castlingKingPiece = piece_on(Do ? from : to);
     Piece castlingRookPiece = piece_on(Do ? rfrom : rto);
 
-    if (Do && Eval::useNNUE)
-    {
-        auto& dp     = st->dirtyPiece;
-        dp.piece[0]  = castlingKingPiece;
-        dp.from[0]   = from;
-        dp.to[0]     = to;
-        dp.piece[1]  = castlingRookPiece;
-        dp.from[1]   = rfrom;
-        dp.to[1]     = rto;
-        dp.dirty_num = 2;
-    }
-
     // Remove both pieces first since squares could overlap in Chess960
     remove_piece(Do ? from : to);
     remove_piece(Do ? rfrom : rto);
@@ -2884,15 +2766,10 @@ void Position::do_null_move(StateInfo& newSt) {
     assert(!checkers());
     assert(&newSt != st);
 
-    std::memcpy(&newSt, st, offsetof(StateInfo, accumulator));
+    std::memcpy(&newSt, st, sizeof(StateInfo));
 
     newSt.previous = st;
     st             = &newSt;
-
-    st->dirtyPiece.dirty_num        = 0;
-    st->dirtyPiece.piece[0]         = NO_PIECE;  // Avoid checks in UpdateAccumulator()
-    st->accumulator.computed[WHITE] = false;
-    st->accumulator.computed[BLACK] = false;
 
     while (st->epSquares)
         st->key ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
@@ -4025,7 +3902,6 @@ bool Position::pos_is_ok() const {
                 assert(0 && "pos_is_ok: Bitboards");
 
     StateInfo si = *st;
-    ASSERT_ALIGNED(&si, Eval::NNUE::CacheLineSize);
 
     set_state(&si);
     if (std::memcmp(&si, st, sizeof(StateInfo)))

@@ -215,7 +215,7 @@ typedef uint64_t Bitboard;
 constexpr int    SQUARE_BITS = 6;
     #endif
 
-constexpr int MAX_MOVES = 8192;
+constexpr int MAX_MOVES = 256;
 constexpr int MAX_PLY   = 246;
 
 /// A move needs 16 bits to be stored

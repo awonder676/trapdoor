@@ -53,24 +53,13 @@ inline bool operator<(const ExtMove& f, const ExtMove& s) { return f.value < s.v
 template<GenType>
 ExtMove* generate(const Position& pos, ExtMove* moveList);
 
-/// acquire_move_buffer() and release_move_buffer() hand out buffers of MAX_MOVES
-/// moves from a per-thread pool. Buffers have to be released in reverse order.
-ExtMove* acquire_move_buffer();
-void     release_move_buffer(ExtMove* buffer);
-
 /// The MoveList struct is a simple wrapper around generate(). It sometimes comes
 /// in handy to use this class instead of the low level generate() function.
 template<GenType T>
 struct MoveList {
 
     explicit MoveList(const Position& pos) :
-        moveList(acquire_move_buffer()),
         last(generate<T>(pos, moveList)) {}
-    ~MoveList() { release_move_buffer(moveList); }
-
-    // The buffer has to be released exactly once, in reverse order of acquisition
-    MoveList(const MoveList&)            = delete;
-    MoveList& operator=(const MoveList&) = delete;
 
     const ExtMove* begin() const { return moveList; }
     const ExtMove* end() const { return last; }
@@ -78,8 +67,8 @@ struct MoveList {
     bool           contains(Move move) const { return std::find(begin(), end(), move) != end(); }
 
    private:
-    ExtMove* const moveList;
-    ExtMove*       last;
+    ExtMove  moveList[MAX_MOVES];
+    ExtMove* last;
 };
 
 }  // namespace Stockfish

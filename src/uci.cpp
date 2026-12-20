@@ -17,6 +17,7 @@
 */
 
 #include <cstdlib>
+#include <cstring>
 #include <cassert>
 #include <cmath>
 #include <iostream>

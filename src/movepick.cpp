@@ -63,8 +63,6 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
 }  // namespace
 
 
-MovePicker::~MovePicker() { release_move_buffer(moves); }
-
 /// Constructors of the MovePicker class. As arguments we pass information
 /// to help it to return the (presumably) good moves first, to decide which
 /// moves to return (in the quiescence search, for instance, we only want to
@@ -92,8 +90,7 @@ MovePicker::MovePicker(const Position&              p,
     ttMove(ttm),
     refutations{{killers[0], 0}, {killers[1], 0}, {cm, 0}},
     depth(d),
-    ply(pl),
-    moves(acquire_move_buffer()) {
+    ply(pl) {
 
     assert(d > 0);
 
@@ -116,8 +113,7 @@ MovePicker::MovePicker(const Position&              p,
     continuationHistory(ch),
     ttMove(ttm),
     recaptureSquare(rs),
-    depth(d),
-    moves(acquire_move_buffer()) {
+    depth(d) {
 
     assert(d <= 0);
 
@@ -135,8 +131,7 @@ MovePicker::MovePicker(
     gateHistory(dh),
     captureHistory(cph),
     ttMove(ttm),
-    threshold(th),
-    moves(acquire_move_buffer()) {
+    threshold(th) {
 
     assert(!pos.checkers());
 
