@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import sqlite3
 from threading import BoundedSemaphore, Event, Lock, Thread
 import time
 import webbrowser
@@ -19,6 +20,10 @@ import webbrowser
 import chess
 
 from engine import BINARY, Engine, MOVE, pinned_engine
+from game_db import query_position
+
+DEFAULT_DB = Path(__file__).resolve().parents[1] / "results" / "trapdoor_games.db"
+FALLBACK_ENGINE = Path(__file__).resolve().parents[1] / "rr_bins" / "v0_stage1c.exe"
 
 WEB = Path(__file__).with_name("web")
 FILES = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
@@ -203,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         host = self.headers.get("Host")
-        if (self.path not in ("/position", "/analyse")
+        if (self.path not in ("/position", "/analyse", "/explorer")
                 or host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
                 or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
                 or self.headers.get_content_type() != "application/json"):
@@ -217,6 +222,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Expected a position.")
             state = replay(data, self.server.lookup)
+            if self.path == "/explorer":
+                db_path = getattr(self.server, "db_path", DEFAULT_DB)
+                if not db_path or not Path(db_path).exists():
+                    return self.emit(dict(pos_key="", db_games=0, total=0, w=0, d=0, l=0,
+                                          transpositions=0, moves=[], games=[]))
+                conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+                try:
+                    return self.emit(query_position(conn, state["fen"], state["left"]))
+                finally:
+                    conn.close()
             if self.path == "/position":
                 if self.server.champion:
                     state["champion"] = self.server.champion
@@ -248,10 +263,11 @@ def champion(directory, state=None):
 
 
 @contextmanager
-def board_session(server, binary, weights=None, identity=None):
+def board_session(server, binary, weights=None, identity=None, db_path=None):
     """Keep the board and its cached rules process together for both launchers."""
     server.binary, server.weights = binary, weights
     server.champion = identity
+    server.db_path = db_path if db_path is not None else DEFAULT_DB
     with server, Engine(binary, hash_mb=8, weights=weights) as rules:
         @lru_cache(maxsize=3072)
         def lookup(fen, moves):
@@ -269,8 +285,11 @@ def main():
     parser.add_argument("--champion", action="store_true", help="Use the last promoted training weights")
     parser.add_argument("--training-dir", type=Path, default=Path(__file__).with_name("training"),
                         help="Checkpoint directory for --champion, including archived runs")
+    parser.add_argument("--engine", type=Path, help="Override engine binary path")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB,
+                        help="SQLite game database for the opening explorer")
     args = parser.parse_args()
-    binary, weights = BINARY, None
+    binary, weights = (args.engine or (BINARY if BINARY.exists() else FALLBACK_ENGINE)), None
     identity = None
     if args.champion:
         try:
@@ -281,7 +300,7 @@ def main():
         identity = dict(edition=state.get("edition"), step=state["champion_step"], sha256=state["binary"])
         print("Using promoted weights", weights)
     if not binary.exists():
-        parser.error("Build src/stockfish first. See trapdoor/README.md.")
+        parser.error("Build src/stockfish first or pass --engine <path>. See trapdoor/README.md.")
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError as exc:
@@ -299,8 +318,10 @@ def main():
             connection.close()
         webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return
-    with board_session(server, binary, weights, identity) as url:
+    with board_session(server, binary, weights, identity, db_path=args.db) as url:
         print("Trapdoor Chess", url, flush=True)
+        if args.db.exists():
+            print("Opening DB:", args.db, flush=True)
         if args.open:
             webbrowser.open(url)
         try:

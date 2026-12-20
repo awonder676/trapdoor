@@ -75,13 +75,18 @@
    <button id="best" class="primary" disabled>Analysing…</button>
   </section>
   <section class="history panel">
-   <div class="heading"><h2>Moves</h2>
-    <div class="tools">
+   <div class="heading">
+    <div class="tabs" role="tablist" aria-label="Move list and database">
+     <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Moves</button>
+     <button id="tabDb" class="tab" role="tab" aria-selected="false">Database <span id="dbCount"></span></button>
+    </div>
+    <div class="tools" id="moveTools">
      <button id="makeMain" hidden title="Promote this variation and keep the old main line">↑ Make main line</button>
      <button id="copyMoves" title="Copy moves and variations"><svg><use href="#copy"/></svg>Copy</button>
     </div>
    </div>
    <div id="history"></div>
+   <div id="explorer" hidden></div>
    <div class="nav">
     <button id="first" title="Start (Home)" aria-label="Start"><svg class="back"><use href="#end"/></svg></button>
     <button id="prev" title="Previous (←)" aria-label="Previous"><svg class="back"><use href="#next"/></svg></button>

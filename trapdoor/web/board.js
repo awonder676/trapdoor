@@ -8,8 +8,8 @@ const demo = 'd2d4 d7d5 b1c3 b8c6 c1f4 e7e5 f4e5 c8g4 g1f3 f8b4 e2e3 d8e7 f1b5 g
 const files = 'abcdefgh';
 const storage = 'trapdoor-study-v1';
 let state, study=new Study(), selected, pieces={}, flipped=false, drag, paused=false;
-let currentRequest, searchRequest, best, lineCount=3, toastTimer, busy=false;
-let lastSeconds='3';
+let currentRequest, searchRequest, explorerRequest, best, lineCount=3, toastTimer, busy=false;
+let lastSeconds='3', activeTab='moves';
 const turn = () => state.fen.split(' ')[1];
 const ply = fen => (Number(fen.split(' ')[5]) - 1) * 2 + (fen.split(' ')[1] === 'b');
 const freeChoice = Study.free;
@@ -80,6 +80,7 @@ async function loadGame(fen, moves, {index=moves.length, practice=false, action=
     saveStudy();
     render();
     analyse();
+    loadExplorer();
     return true;
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -441,6 +442,132 @@ $('best').onclick=()=>{
 };
 $('new').onclick=()=>{paused=false;loadGame('',[]);};
 $('demo').onclick=()=>{paused=false;loadGame('',demo,{index:22});};
+async function loadExplorer() {
+  explorerRequest?.abort();
+  const el = $('explorer');
+  if (!state || !el) return;
+  const controller = explorerRequest = new AbortController();
+  try {
+    const res = await post('/explorer', {fen: state.start, moves: state.moves}, controller.signal);
+    const data = await res.json();
+    if (controller.signal.aborted) return;
+    $('dbCount').textContent = data.total ? String(data.total) : '';
+    renderExplorer(data);
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    $('dbCount').textContent = '';
+    el.innerHTML = '<div class="empty">Opening database unavailable.</div>';
+  }
+}
+function renderExplorer(data) {
+  const el = $('explorer');
+  el.replaceChildren();
+  if (!data || !data.db_games) {
+    el.innerHTML = '<div class="empty">No game database loaded. Run game_db.py import to populate results/trapdoor_games.db.</div>';
+    return;
+  }
+  if (!data.total) {
+    el.innerHTML = '<div class="empty">No games in the database (' + data.db_games + ' total) reached this position.</div>';
+    return;
+  }
+  const wp = (data.w * 100 / data.total).toFixed(0);
+  const dp = (data.d * 100 / data.total).toFixed(0);
+  const lp = (data.l * 100 / data.total).toFixed(0);
+  const summary = document.createElement('div');
+  summary.className = 'db-summary';
+  const leftSpan = document.createElement('span');
+  leftSpan.textContent = data.total + ' game' + (data.total === 1 ? '' : 's') + ' · W ' + wp + '% · D ' + dp + '% · L ' + lp + '%';
+  summary.append(leftSpan);
+  if (data.transpositions > 1) {
+    const badge = document.createElement('span');
+    badge.className = 'db-badge';
+    badge.title = data.transpositions + ' distinct move orders reached this exact position';
+    badge.textContent = data.transpositions + ' move orders';
+    summary.append(badge);
+  }
+  el.append(summary);
+
+  for (const m of data.moves) {
+    const row = document.createElement('button');
+    row.className = 'db-move';
+    row.type = 'button';
+    const san = document.createElement('span');
+    san.className = 'db-san';
+    san.textContent = m.san;
+    const cnt = document.createElement('span');
+    cnt.className = 'db-cnt';
+    cnt.textContent = String(m.total);
+    const bar = document.createElement('div');
+    bar.className = 'wdl-bar';
+    bar.title = 'White ' + m.w + ' (' + m.w_pct + '%) · Draw ' + m.d + ' (' + m.d_pct + '%) · Black ' + m.l + ' (' + m.l_pct + '%)';
+    for (const [cls, pct, lbl] of [['w', m.w_pct, m.w_pct >= 18 ? Math.round(m.w_pct) + '%' : ''],
+                                   ['d', m.d_pct, m.d_pct >= 18 ? Math.round(m.d_pct) + '%' : ''],
+                                   ['l', m.l_pct, m.l_pct >= 18 ? Math.round(m.l_pct) + '%' : '']]) {
+      if (pct <= 0) continue;
+      const seg = document.createElement('span');
+      seg.className = cls;
+      seg.style.width = pct + '%';
+      seg.textContent = lbl;
+      bar.append(seg);
+    }
+    const ev = document.createElement('span');
+    ev.className = 'db-eval';
+    ev.textContent = m.avg_eval === null || m.avg_eval === undefined ? '' : (m.avg_eval > 0 ? '+' : '') + m.avg_eval.toFixed(2);
+    row.append(san, cnt, bar, ev);
+    row.onpointerenter = () => drawArrow(m.uci);
+    row.onpointerleave = () => drawArrow(best);
+    row.onclick = () => play(m.uci);
+    el.append(row);
+  }
+
+  if (data.games && data.games.length) {
+    const hdr = document.createElement('div');
+    hdr.className = 'db-section';
+    hdr.textContent = 'Games from this position';
+    el.append(hdr);
+    for (const g of data.games) {
+      const btn = document.createElement('button');
+      btn.className = 'db-game';
+      btn.type = 'button';
+      const title = document.createElement('span');
+      title.className = 'db-game-title';
+      title.textContent = g.white + ' vs ' + g.black;
+      const res = document.createElement('span');
+      res.className = 'db-game-res';
+      res.textContent = g.result === '1/2-1/2' ? '½–½' : g.result;
+      const meta = document.createElement('span');
+      meta.className = 'db-game-meta';
+      const nextMv = g.move_uci ? 'played ' + g.move_uci + ' · ' : '';
+      meta.textContent = nextMv + (g.tc || '') + (g.reason ? ' · ' + g.reason : '') + ' · ' + g.plies + ' plies';
+      btn.append(title, res, meta);
+      btn.onclick = () => {
+        const list = g.moves.split(' ').filter(Boolean);
+        let targetIdx = 0, p = 0;
+        for (let i = 0; i < list.length && p < g.ply; i++) {
+          targetIdx = i + 1;
+          if (!freeChoice(list[i])) p++;
+        }
+        setTab('moves');
+        loadGame('', list, {index: targetIdx});
+      };
+      el.append(btn);
+    }
+  }
+}
+function setTab(tab) {
+  activeTab = tab;
+  const isMoves = tab === 'moves';
+  $('tabMoves').classList.toggle('active', isMoves);
+  $('tabMoves').setAttribute('aria-selected', String(isMoves));
+  $('tabDb').classList.toggle('active', !isMoves);
+  $('tabDb').setAttribute('aria-selected', String(!isMoves));
+  $('history').hidden = !isMoves;
+  $('moveTools').hidden = !isMoves;
+  $('explorer').hidden = isMoves;
+}
+$('tabMoves').onclick = () => setTab('moves');
+$('tabDb').onclick = () => { setTab('db'); loadExplorer(); };
+
 $('first').onclick=()=>go(0);
 $('prev').onclick=()=>go(cursor()-1);
 $('nextMove').onclick=()=>go(cursor()+1);
