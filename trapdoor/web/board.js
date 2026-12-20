@@ -213,62 +213,110 @@ $('board').addEventListener('pointerup',e=>{
   stopDrag();
   if (sq) choose(sq);
 });
+function activeNode() {
+  return cursor() ? study.line[cursor()-1] : null;
+}
+function syncAnnoBar() {
+  const node=activeNode();
+  const has=Boolean(node);
+  $('commentInput').disabled=!has;
+  $('commentSave').disabled=!has;
+  $('commentInput').value=node?.comment || '';
+  document.querySelectorAll('#annoBar [data-nag]').forEach(b=>{
+    b.disabled=!has;
+    b.classList.toggle('on',Boolean(node && node.nag===b.dataset.nag));
+  });
+}
 function drawHistory() {
   const list=$('history');
-  const active=study.line[cursor()-1];
+  const active=activeNode();
   list.replaceChildren();
-  if (!study.line.length) list.innerHTML=watching()
-    ? '<div class="empty">Moves will appear here as the engine plays.</div>'
-    : '<div class="empty">Select a piece or drag it to make a move.</div>';
+  if (!study.line.length) {
+    list.innerHTML=watching()
+      ? '<div class="empty">Moves will appear here as the engine plays.</div>'
+      : '<div class="empty">Select a piece or drag it to make a move.</div>';
+  } else {
+    const rootDiv=document.createElement('div');
+    rootDiv.className='main-flow';
+    list.append(rootDiv);
 
-  function drawLine(container, first, alternatives, prefix, p) {
-    let row, actions, sameTurn=false;
-    for (let node=first; node; node=node.children[0]) {
-      if (!sameTurn) {
-        if (!row || p%2===0) {
-          row=document.createElement('div');
-          row.className='row';
-          row.innerHTML='<span>'+(Math.floor(p/2)+1)+'.</span>'+(p%2?'<span>…</span>':'');
-          container.append(row);
-        }
-        actions=document.createElement('div');
-        actions.className='actions';
-        row.append(actions);
+    function appendMoveSpan(container, node, path, p, needNum) {
+      if (needNum) {
+        const num=document.createElement('span');
+        num.className='mnum';
+        num.textContent=Math.floor(p/2)+1+(p%2?'...':'.');
+        container.append(num);
       }
-      const path=[...prefix,node.move];
       const btn=document.createElement('button');
+      btn.type='button';
+      btn.className='mv'+(active===node?' active':'');
       btn.textContent=node.san;
-      if (active===node) {
-        btn.className='active';
-        btn.setAttribute('aria-current','step');
+      if (node.nag) {
+        const n=document.createElement('span');
+        n.className='nag';
+        n.textContent=node.nag;
+        btn.append(n);
       }
+      if (active===node) btn.setAttribute('aria-current','step');
       btn.onclick=()=>loadGame(state.start,path,{action:'extend'});
-      actions.append(btn);
-      for (const alt of alternatives) {
-        const branch=document.createElement('div');
-        branch.className='variation';
-        branch.setAttribute('role','group');
-        branch.setAttribute('aria-label','Variation');
-        container.append(branch);
-        drawLine(branch,alt,[],prefix,p);
+      container.append(btn, ' ');
+      if (node.comment) {
+        const cm=document.createElement('span');
+        cm.className='comment';
+        cm.textContent=node.comment;
+        cm.title='Click to edit comment';
+        cm.onclick=()=>{
+          loadGame(state.start,path,{action:'extend'}).then(()=>$('commentInput').focus());
+        };
+        container.append(cm, ' ');
       }
-      sameTurn=freeChoice(node.move);
-      if (!sameTurn) {
-        if (p===23) container.insertAdjacentHTML('beforeend','<div class="event">↓ Outer ring dropped</div>');
-        ++p;
-      }
-      if (alternatives.length) {row=null; sameTurn=false;}
-      prefix=path;
-      alternatives=node.children.slice(1);
     }
+
+    function drawLine(container, first, alternatives, prefix, p, depth) {
+      let needNum=true;
+      for (let node=first; node; node=node.children[0]) {
+        const path=[...prefix,node.move];
+        const isFree=freeChoice(node.move);
+        appendMoveSpan(container, node, path, p, needNum && !isFree);
+        if (!isFree && p===23) {
+          const ev=document.createElement('span');
+          ev.className='drop-inline';
+          ev.textContent='↓ Rim dropped';
+          container.append(ev, ' ');
+        }
+        if (alternatives.length) {
+          for (const alt of alternatives) {
+            const branch=document.createElement('div');
+            branch.className='var-block';
+            branch.setAttribute('role','group');
+            branch.setAttribute('aria-label','Variation');
+            const open=document.createElement('span');
+            open.className='var-brace';
+            open.textContent=depth===0?'[ ':'( ';
+            branch.append(open);
+            drawLine(branch, alt, [], prefix, p, depth+1);
+            const close=document.createElement('span');
+            close.className='var-brace';
+            close.textContent=depth===0?']':')';
+            branch.append(close);
+            container.append(branch);
+          }
+        }
+        if (!isFree) ++p;
+        needNum=alternatives.length>0 || Boolean(node.comment) || (!isFree && p%2===0);
+        prefix=path;
+        alternatives=node.children.slice(1);
+      }
+    }
+    drawLine(rootDiv,study.root.children[0],study.root.children.slice(1),[],state.start?ply(state.start):0,0);
   }
-  drawLine(list,study.root.children[0],study.root.children.slice(1),[],state.start?ply(state.start):0);
   const current=list.querySelector('.active');
-  list.scrollTop=current?current.offsetTop+(current.offsetHeight-list.clientHeight)/2:0;
+  if (current) current.scrollIntoView({block:'nearest'});
   $('first').disabled=$('prev').disabled=!cursor();
   $('last').disabled=$('nextMove').disabled=cursor()===study.line.length;
   $('copyMoves').disabled=!study.line.length;
   $('makeMain').hidden=!study.isVariation(cursor());
+  syncAnnoBar();
 }
 function render() {
   stopDrag();
@@ -300,33 +348,60 @@ function render() {
 }
 
 function activity(text,running=false) {
-  $('activity').textContent=text;
+  $('activity').title=text;
   $('activity').classList.toggle('running',running);
+}
+function formatSpeed(nps) {
+  if (!nps) return '— kN/s';
+  return nps >= 10000000 ? (nps/1000000).toFixed(1)+' Mn/s' : Math.round(nps/1000)+' kN/s';
+}
+function formatPvWithNumbers(sanMoves, uciMoves, startPly) {
+  const parts=[];
+  let p=startPly, needNum=true;
+  for (let i=0; i<sanMoves.length; i++) {
+    const isFree=freeChoice(uciMoves[i]);
+    if (needNum && !isFree) parts.push(Math.floor(p/2)+1+(p%2?'...':'.')+sanMoves[i]);
+    else parts.push(sanMoves[i]);
+    if (!isFree) ++p;
+    needNum=!isFree && p%2===0;
+  }
+  return parts;
 }
 function showAnalysis(data) {
   if (!data.lines.length) return;
   const first=data.lines[0];
   best=data.best || first.moves[0];
-  $('depth').textContent='Depth '+data.depth;
-  $('speed').textContent=(data.nps/1000000).toFixed(2)+' Mn/s';
+  $('depth').textContent='Depth='+data.depth+(data.seldepth?'/'+data.seldepth:'');
+  $('speed').textContent=formatSpeed(data.nps);
+  if (data.hashfull) {
+    $('hashStat').hidden=false;
+    $('hashStat').textContent='Hash '+(data.hashfull/10).toFixed(0)+'%';
+  }
   activity(data.best?'Complete':'Analysing',!data.best);
+  const fmtScore=row=>(row.value>0?'+':row.value<0?'−':'')+(row.kind==='mate'?'M'+Math.abs(row.value):(Math.abs(row.value)/100).toFixed(2));
+  const topS=fmtScore(first);
+  $('topScore').textContent=Math.abs(first.value)<=25 && first.kind!=='mate'?'= '+topS:topS;
+  $('topScore').className='kib-box score-box'+(first.value>=0?' plus':'');
   const v=first.kind==='mate'?Math.sign(first.value)*2000:first.value;
   $('meter').firstElementChild.style.height=(50+48*Math.tanh(v/530))+'%';
+  const basePly=ply(state.fen);
   $('lines').replaceChildren();
-  for (const row of data.lines) {
-    if (!row.san.length) continue;
+  data.lines.forEach((row, idx)=>{
+    if (!row.san.length) return;
     const b=document.createElement('button');
-    const score=(row.value>0?'+':row.value<0?'−':'')+(row.kind==='mate'?'M'+Math.abs(row.value):(Math.abs(row.value)/100).toFixed(2));
-    b.className='line';
-    b.title=row.san.join(' ');
-    b.innerHTML='<span class="score '+(row.value>=0?'plus':'')+'">'+score+'</span><span class="sequence"><b>'+row.san[0]+'</b> '+row.san.slice(1).join(' ')+'</span>';
+    const score=fmtScore(row);
+    const pvParts=formatPvWithNumbers(row.san, row.moves, basePly);
+    b.className='pv-row';
+    b.title=pvParts.join(' ');
+    const scCls=row.value>20?'plus':row.value<-20?'neg':'';
+    b.innerHTML='<span class="pv-rank">'+(idx+1)+'.</span><span class="pv-score '+scCls+'">('+score+'):</span><span class="pv-first">'+pvParts[0]+'</span> '+pvParts.slice(1).join(' ');
     b.onpointerenter=()=>drawArrow(row.moves[0]);
     b.onpointerleave=()=>drawArrow(best);
     b.onclick=()=>play(row.moves[0]);
     $('lines').append(b);
-  }
+  });
   $('best').disabled=false;
-  $('best').innerHTML=icon('play')+'Play '+state.legal[best];
+  $('best').textContent='Play '+state.legal[best];
   drawArrow(best);
 }
 function notice(text, action, disabled=true) {
@@ -360,9 +435,12 @@ async function analyse() {
   const done=state.result!=='*';
   const auto=engineTurn();
   $('toggle').disabled=done || (!studying()&&!auto);
-  $('multipv').disabled=!studying();
-  $('multipv').textContent=studying() && lineCount===3?'3 lines':'1 line';
-  $('depth').textContent=$('speed').textContent='';
+  $('linesMinus').disabled=!studying() || lineCount<=1;
+  $('linesPlus').disabled=!studying() || lineCount>=5;
+  $('multipv').textContent=String(studying()?lineCount:1);
+  $('depth').textContent='Depth=—';
+  $('speed').textContent='— kN/s';
+  $('hashStat').hidden=true;
   setToggle(false);
   if (done) {
     activity('Game over');
@@ -430,7 +508,24 @@ function modeChange() {
 }
 $('mode').onchange=modeChange;
 $('seconds').onchange=()=>{paused=false;analyse();};
-$('multipv').onclick=()=>{lineCount=4-lineCount; paused=false; analyse();};
+$('linesMinus').onclick=()=>{if (lineCount>1) {lineCount--; paused=false; analyse();}};
+$('linesPlus').onclick=()=>{if (lineCount<5) {lineCount++; paused=false; analyse();}};
+document.querySelectorAll('#annoBar [data-nag]').forEach(b=>b.onclick=()=>{
+  const node=activeNode();
+  if (!node) return;
+  node.nag = node.nag===b.dataset.nag ? '' : b.dataset.nag;
+  saveStudy();
+  drawHistory();
+});
+$('commentForm').onsubmit=e=>{
+  e.preventDefault();
+  const node=activeNode();
+  if (!node) return;
+  node.comment=$('commentInput').value.trim();
+  saveStudy();
+  drawHistory();
+  $('commentInput').blur();
+};
 $('toggle').onclick=()=>{
   if ($('activity').classList.contains('running')) {
     paused=true;
@@ -569,6 +664,7 @@ function setTab(tab) {
   $('tabDb').setAttribute('aria-selected', String(!isMoves));
   $('history').hidden = !isMoves;
   $('moveTools').hidden = !isMoves;
+  $('annoBar').hidden = !isMoves;
   $('explorer').hidden = isMoves;
 }
 $('tabMoves').onclick = () => setTab('moves');
@@ -617,6 +713,7 @@ document.addEventListener('keydown',e=>{
       || e.metaKey || e.ctrlKey || e.altKey) return;
   const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
   if (key) {e.preventDefault();$(key).click();}
+  if (e.key==='c' && activeNode()) {e.preventDefault(); $('commentInput').focus();}
   if (e.key==='Escape') {selected=null;markSelection();}
 });
 // Layout: the board width is set by dragging the divider; the move list takes the rest.
@@ -676,8 +773,8 @@ const engineHash=()=>serverCfg.hash_choices.includes(engineCfg.hash)?engineCfg.h
 function engineLabel() {
   if (!serverCfg) return;
   const h=engineHash();
-  $('engineCfgLabel').textContent=engineThreads()+' threads · '+(h>=1024?h/1024+' GB':h+' MB');
-  $('engineCfg').title='Engine settings: '+engineThreads()+' of '+serverCfg.cpus+' cores';
+  $('engineCfgLabel').textContent=engineThreads()+' CPUs · '+(h>=1024?h/1024+'G':h+'M');
+  $('engineCfg').title='Engine settings: '+engineThreads()+' of '+serverCfg.cpus+' cores, '+h+' MB hash';
 }
 function setThreadsInput(n) {
   $('threads').value=$('threadsRange').value=clampThreads(n);

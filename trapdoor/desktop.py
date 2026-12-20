@@ -13,7 +13,7 @@ from tkinter import messagebox, ttk
 import webbrowser
 
 from engine import BINARY
-from serve import Handler, board_session
+from serve import HASH_MB, Handler, THREADS, board_session
 
 TITLE = "Trapdoor Chess"
 PORT = 18765  # A consistent origin preserves the last game in the browser.
@@ -42,9 +42,38 @@ def listen(port):
 
 def packaged_engine(executable, windows, avx2=False):
     if windows:
-        name = "B95-avx2.exe" if avx2 else "B95.exe"
-        return executable.parent / "_internal" / name
+        base = executable.parent / "_internal"
+        candidates = (
+            ("v10_nnue_avx2.exe", "B95-avx2.exe", "v10_nnue_sse41.exe", "B95.exe")
+            if avx2
+            else ("v10_nnue_sse41.exe", "B95.exe", "v10_nnue_avx2.exe", "B95-avx2.exe")
+        )
+        for name in candidates:
+            p = base / name
+            if p.is_file():
+                return p
+        return base / ("B95-avx2.exe" if avx2 else "B95.exe")
     return executable.parents[1] / "Helpers" / "B95"
+
+
+def discover_nets(base_dir):
+    nets = []
+    search_dirs = [base_dir / "nets", base_dir / "_internal" / "nets"]
+    for opt_name, pattern in (("BeforeNNUE", "before*.bin"), ("SixNNUE", "six*.bin")):
+        for d in search_dirs:
+            if d.is_dir():
+                matches = sorted(d.glob(pattern))
+                if matches:
+                    nets.append((opt_name, str(matches[0].resolve())))
+                    break
+    return nets
+
+
+def discover_db(base_dir):
+    for p in (base_dir / "trapdoor_games.db", base_dir / "_internal" / "trapdoor_games.db"):
+        if p.is_file():
+            return p
+    return None
 
 
 def engine_path():
@@ -56,7 +85,7 @@ def engine_path():
     return packaged_engine(Path(sys.executable), windows, avx2)
 
 
-def controller(root, url, auto_open):
+def controller(root, url, auto_open, subtitle="v10"):
     root.title(TITLE)
     root.resizable(False, False)
     frame = ttk.Frame(root, padding=20)
@@ -67,7 +96,7 @@ def controller(root, url, auto_open):
         root.iconphoto(True, image)
         ttk.Label(frame, image=image).grid(row=0, column=0, rowspan=2, padx=(0, 14))
     ttk.Label(frame, text=TITLE, font=("TkDefaultFont", 16, "bold")).grid(row=0, column=1, sticky="sw")
-    ttk.Label(frame, text="Champion  ·  B95").grid(row=1, column=1, sticky="nw")
+    ttk.Label(frame, text=subtitle).grid(row=1, column=1, sticky="nw")
     ttk.Label(frame, text="Keep this window open while you play.").grid(
         row=2, column=0, columnspan=2, pady=(18, 6))
     address = ttk.Entry(frame, width=32, justify="center")
@@ -110,16 +139,23 @@ def main():
     root.withdraw()
     try:
         binary = engine_path()
+        base_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+        nets = discover_nets(base_dir)
+        db_path = discover_db(base_dir)
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-        identity = dict(edition="B95", step=1728, sha256=digest)
+        identity = dict(edition="v10", step=1, sha256=digest)
         server = listen(args.port)
-        with board_session(server, binary, identity=identity) as url:
+        server.threads = THREADS
+        server.hash_mb = HASH_MB
+        server.nets = nets
+        subtitle = "v10 NNUE  ·  " + ", ".join(Path(p).name for _, p in nets) if nets else "v10  ·  Classical"
+        with board_session(server, binary, identity=identity, db_path=db_path) as url:
             if len(server.lookup(None, ())["legal"]) != 20:
                 raise RuntimeError("The engine did not load the starting position.")
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
             thread.start()
             try:
-                controller(root, url, not args.no_browser)
+                controller(root, url, not args.no_browser, subtitle=subtitle)
             finally:
                 server.shutdown()
                 thread.join()

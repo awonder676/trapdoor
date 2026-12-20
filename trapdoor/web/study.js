@@ -66,10 +66,11 @@ class Study {
         if (number) {
           parts.push(Math.floor(ply/2)+1+(ply%2 ? '...' : '.'));
         }
-        parts.push(node.san);
+        parts.push(node.san + (node.nag || ''));
+        if (node.comment) parts.push('{' + node.comment.replace(/[{}]/g, '') + '}');
         for (const alt of alternatives) parts.push('('+line(alt,[],ply)+')');
         if (!Study.free(node.move)) ++ply;
-        number=alternatives.length>0 || (!Study.free(node.move) && ply%2===0);
+        number=alternatives.length>0 || Boolean(node.comment) || (!Study.free(node.move) && ply%2===0);
         alternatives=node.children.slice(1);
       }
       return parts.join(' ');

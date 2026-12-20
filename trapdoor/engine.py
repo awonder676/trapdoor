@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Timer
+from threading import Lock, Timer
 
 BINARY = Path(__file__).resolve().parents[1] / "src" / ("stockfish.exe" if sys.platform == "win32" else "stockfish")
 MOVE = re.compile(r"[a-h][1-8][a-h][1-8][qrbn]?")
@@ -25,6 +25,8 @@ class Engine:
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                         text=True, bufsize=1)
         self.timer = Timer(timeout, self.process.kill) if timeout else None
+        self._send_lock = Lock()
+        self._multipv = None
         if self.timer:
             self.timer.start()
         try:
@@ -52,8 +54,19 @@ class Engine:
     def send(self, command):
         if "\n" in command or "\r" in command:
             raise ValueError("Expected a single UCI command")
-        self.process.stdin.write(command + "\n")
-        self.process.stdin.flush()
+        with self._send_lock:
+            self.process.stdin.write(command + "\n")
+            self.process.stdin.flush()
+
+    def stop(self):
+        try:
+            if self.process.poll() is None:
+                self.send("stop")
+        except (OSError, ValueError):
+            pass
+
+    def alive(self):
+        return self.process.poll() is None
 
     def until(self, prefix, callback=None):
         for line in self.process.stdout:
@@ -82,7 +95,9 @@ class Engine:
                     result=result, legal=dict(pair.split(":") for pair in choices))
 
     def search(self, limit, multipv=1, callback=None):
-        self.send(f"setoption name MultiPV value {multipv}")
+        if self._multipv != multipv:
+            self.send(f"setoption name MultiPV value {multipv}")
+            self._multipv = multipv
         self.send("go " + limit)
         return self.until("bestmove ", callback).split()[1]
 

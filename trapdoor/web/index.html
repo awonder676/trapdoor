@@ -29,10 +29,18 @@
 </svg>
 <header><div class="wrap top">
  <h1><svg viewBox="0 0 36 40" aria-hidden="true"><path fill="currentColor" d="M0 0h10v10H0zm13 0h10v10H13zm13 0h10v10H26zM0 13h10v10H0zm26 0h10v10H26zM0 26h10v10H0zm26 0h10v10H26z"/><path fill="var(--gold)" d="M13 17h10v10H13zm0 14 5 7 5-7z"/></svg>Trapdoor <span>Chess</span></h1>
+ <div class="timer-inline timer">
+  <svg><use href="#drop"/></svg>
+  <strong id="deadline">Rim drop</strong>
+  <span id="count"></span>
+  <div id="track"></div>
+  <span id="explain" class="sub"></span>
+  <button id="demo" title="Jump to move 12 example">Try move 12</button>
+ </div>
  <nav>
- <button id="rules"><svg><use href="#book"/></svg>Rules</button>
- <button id="load"><svg><use href="#upload"/></svg>Import</button>
- <button id="new"><svg><use href="#plus"/></svg>New game</button>
+  <button id="rules"><svg><use href="#book"/></svg>Rules</button>
+  <button id="load"><svg><use href="#upload"/></svg>Import</button>
+  <button id="new"><svg><use href="#plus"/></svg>New game</button>
  </nav>
 </div></header>
 <main class="wrap">
@@ -56,50 +64,91 @@
  <div id="split" role="separator" aria-orientation="vertical" aria-label="Resize board" tabindex="0"
       title="Drag to resize the board · double-click to reset"></div>
  <aside>
-  <div class="options">
-   <label><select id="mode" aria-label="Mode">
-    <option value="study">Analysis board</option>
-    <option value="w">Play as White</option>
-    <option value="b">Play as Black</option>
-    <option value="watch">Watch self-play</option>
-   </select><svg><use href="#down"/></svg></label>
-   <label><svg><use href="#clock"/></svg><select id="seconds" aria-label="Search time per move"><option value="1">1 sec</option><option value="3" selected>3 sec</option><option value="10">10 sec</option><option value="30">30 sec</option><option value="60">60 sec</option><option id="infinite" value="infinite">∞ Infinite</option></select><svg><use href="#down"/></svg></label>
-  </div>
-  <section class="timer">
-   <div class="heading"><h2><svg><use href="#drop"/></svg><span id="deadline">Rim drop</span></h2><span id="count"></span></div>
-   <div id="track"></div>
-   <div class="sub"><span id="explain">After Black’s 12th move</span><button id="demo">Try move 12 <svg><use href="#arrow"/></svg></button></div>
-  </section>
-  <section class="analysis panel">
-   <div class="heading"><h2><svg><use href="#engine"/></svg><span id="engineName">Fairy-Stockfish</span></h2>
-   <div class="tools"><button id="engineCfg" title="Engine settings"><svg><use href="#gear"/></svg><span id="engineCfgLabel">Engine</span></button><button id="multipv" title="Switch between one and three lines">3 lines</button><button id="toggle" aria-label="Pause analysis"><svg><use href="#pause"/></svg></button></div></div>
-   <div class="stats"><span id="activity">Starting</span><span id="depth"></span><span id="speed"></span></div>
-   <div id="lines"></div>
-   <button id="best" class="primary" disabled>Analysing…</button>
-  </section>
   <section class="history panel">
    <div class="heading">
-    <div class="tabs" role="tablist" aria-label="Move list and database">
-     <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Moves</button>
+    <div class="tabs" role="tablist" aria-label="Notation and database">
+     <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Notation</button>
      <button id="tabDb" class="tab" role="tab" aria-selected="false">Database <span id="dbCount"></span></button>
     </div>
     <div class="tools font-tools">
-     <button id="smaller" title="Smaller move text" aria-label="Smaller move text">A−</button>
-     <button id="bigger" title="Bigger move text" aria-label="Bigger move text">A+</button>
+     <button id="smaller" title="Smaller notation text" aria-label="Smaller move text">A−</button>
+     <button id="bigger" title="Bigger notation text" aria-label="Bigger move text">A+</button>
     </div>
     <div class="tools" id="moveTools">
-     <button id="makeMain" hidden title="Promote this variation and keep the old main line">↑ Make main line</button>
-     <button id="copyMoves" title="Copy moves and variations"><svg><use href="#copy"/></svg>Copy</button>
+     <button id="makeMain" hidden title="Promote this variation to main line">↑ Main</button>
+     <button id="copyMoves" title="Copy PGN with variations and comments"><svg><use href="#copy"/></svg>Copy</button>
     </div>
    </div>
-   <div id="history"></div>
+   <div id="history" class="notation"></div>
    <div id="explorer" hidden></div>
+   <div class="anno-bar" id="annoBar">
+    <div class="nags" role="group" aria-label="Move annotations">
+     <button type="button" data-nag="!!">!!</button>
+     <button type="button" data-nag="!">!</button>
+     <button type="button" data-nag="!?">!?</button>
+     <button type="button" data-nag="?!">?!</button>
+     <button type="button" data-nag="?">?</button>
+     <button type="button" data-nag="??">??</button>
+     <span class="sep"></span>
+     <button type="button" data-nag="+-">+-</button>
+     <button type="button" data-nag="±">±</button>
+     <button type="button" data-nag="⩲">⩲</button>
+     <button type="button" data-nag="=">=</button>
+     <button type="button" data-nag="⩱">⩱</button>
+     <button type="button" data-nag="∓">∓</button>
+     <button type="button" data-nag="-+">-+</button>
+    </div>
+    <form id="commentForm" class="comment-row">
+     <input id="commentInput" type="text" placeholder="Add comment to current move… (C)" autocomplete="off">
+     <button type="submit" id="commentSave" title="Save comment">Save</button>
+    </form>
+   </div>
    <div class="nav">
     <button id="first" title="Start (Home)" aria-label="Start"><svg class="back"><use href="#end"/></svg></button>
     <button id="prev" title="Previous (←)" aria-label="Previous"><svg class="back"><use href="#next"/></svg></button>
     <button id="nextMove" title="Next (→)" aria-label="Next"><svg><use href="#next"/></svg></button>
     <button id="last" title="End (End)" aria-label="End"><svg><use href="#end"/></svg></button>
    </div>
+  </section>
+
+  <section class="analysis panel kibitzer">
+   <div class="kib-bar">
+    <div class="kib-left">
+     <span id="activity" class="led" title="Engine status"></span>
+     <span id="engineName" class="kib-name">Fairy-Stockfish</span>
+     <button id="toggle" aria-label="Pause analysis" title="Pause/Resume"><svg><use href="#pause"/></svg></button>
+     <div class="line-ctrl" title="Number of engine lines">
+      <button id="linesMinus" type="button" aria-label="Fewer lines">−</button>
+      <span id="multipv">3</span>
+      <button id="linesPlus" type="button" aria-label="More lines">+</button>
+     </div>
+     <button id="engineCfg" title="Engine threads &amp; hash"><svg><use href="#gear"/></svg><span id="engineCfgLabel">CPUs</span></button>
+    </div>
+    <div class="kib-right">
+     <select id="mode" aria-label="Mode">
+      <option value="study">Analysis</option>
+      <option value="w">Play White</option>
+      <option value="b">Play Black</option>
+      <option value="watch">Self-play</option>
+     </select>
+     <select id="seconds" aria-label="Search time">
+      <option value="1">1s</option>
+      <option value="3" selected>3s</option>
+      <option value="10">10s</option>
+      <option value="30">30s</option>
+      <option value="60">60s</option>
+      <option id="infinite" value="infinite">∞ Inf</option>
+     </select>
+    </div>
+   </div>
+   <div class="kib-metrics">
+    <span id="topScore" class="kib-box score-box">0.00</span>
+    <span id="depth" class="kib-box">Depth=—</span>
+    <span id="speed" class="kib-box">— kN/s</span>
+    <span id="hashStat" class="kib-box" hidden></span>
+    <button id="best" class="kib-play" disabled title="Play best move">Play</button>
+   </div>
+   <div id="lines" class="kib-lines"></div>
   </section>
  </aside>
 </main>
@@ -139,12 +188,9 @@
 <dialog id="help">
  <h2>Trapdoor rules</h2>
  <p>Play ordinary chess until Black completes move 12. At that moment, the 28 amber-edged squares disappear with everything standing on them. A fallen king loses.</p>
- <p>Continue on b2–g7. Treat each pair of bars as one full move. You can go backwards through the drop with the arrow keys and play a different line.</p>
- <h3>Assumptions in this build</h3>
- <p>Both kings falling is a draw. The drop resolves before mate on Black’s 12th move. Pawns promote on entering rank 7 for White or rank 2 for Black after the drop. If a pawn is already there when the rim falls, select it at the start of its owner’s turn to promote for free. Then move normally, including capturing the opposing king if it’s in reach.</p>
- <p>Play a different move to add a variation. Select a move in a variation and choose <b>Make main line</b> to promote it. Copy includes every line.</p>
- <p>On the analysis board, choose <b>∞ Infinite</b> to keep searching. Pause stops the search. Switching to play or self-play restores your previous time limit.</p>
- <p>Scores favour White when positive. A forced win, including a king falling, uses mate notation. During a game against the engine, switch to analysis to see suggestions.</p>
+ <p>Continue on b2–g7. You can go backwards through the drop with the arrow keys and play a different line.</p>
+ <h3>Analysis shortcuts</h3>
+ <p>Play any different move to add an inline variation. Click a NAG symbol (<code>!</code>, <code>?</code>, <code>±</code>) or type in the comment bar (shortcut <b>C</b>) to annotate the active move. Use <b>←/→</b> to step, <b>F</b> to flip, and <b>A−/A+</b> to resize notation.</p>
  <footer><button class="primary" data-close>Got it</button></footer>
 </dialog>
 <dialog id="engineDialog">
@@ -157,7 +203,7 @@
   <label>Hash <span>memory for the search</span>
    <select id="hash"></select>
   </label>
-  <p class="note">Each new position restarts the engine, so very large hash adds a short delay before the search begins. 512–4096 MB suits most analysis.</p>
+  <p class="note">The engine stays alive between moves so Hash/TT is reused immediately. Changing threads or hash restarts the engine once.</p>
   <p class="note" id="netInfo"></p>
   <footer><button type="button" data-close>Cancel</button><button class="primary" id="engineSave">Save</button></footer>
  </form>

@@ -139,7 +139,7 @@ def replay(data, lookup):
     return dict(state, start=fen or "", moves=played, labels=labels)
 
 
-def analyze(engine, state, seconds, count, lookup, emit):
+def analyze(engine, state, seconds, count, lookup, emit, should_stop=None):
     """Send complete PV sets, always scoring from White's point of view."""
     if state["result"] != "*":
         raise ValueError("This game is over.")
@@ -152,6 +152,8 @@ def analyze(engine, state, seconds, count, lookup, emit):
 
     def publish(best=None):
         nonlocal last
+        if should_stop and should_stop():
+            return
         last = time.monotonic()
         ordered = sorted(lines.values(), key=lambda row: row["rank"])
         if best and (not ordered or ordered[0]["moves"][0] != best):
@@ -161,44 +163,109 @@ def analyze(engine, state, seconds, count, lookup, emit):
         emit(dict(stats, lines=rendered, best=best))
 
     def update(line):
+        if should_stop and should_stop():
+            engine.stop()
+            return
         if not line.startswith("info depth ") or " pv " not in line or " score " not in line:
             return
         words = line.split()
         index = words.index("score")
-        rank = int(words[words.index("multipv") + 1])
-        moves = words[words.index("pv") + 1:][:12]
+        rank = int(words[words.index("multipv") + 1]) if "multipv" in words else 1
+        moves = words[words.index("pv") + 1:][:16]
         if not moves or moves[0] not in state["legal"]:
             return
-        stats.update({k: int(words[words.index(k)+1]) for k in ["depth", "nodes", "nps", "time"]})
+        for k in ("depth", "seldepth", "nodes", "nps", "time", "hashfull"):
+            if k in words:
+                stats[k] = int(words[words.index(k) + 1])
         lines[rank] = dict(rank=rank, kind=words[index+1], value=int(words[index+2])*sign, moves=moves)
-        if rank == count and time.monotonic() - last > 0.16:
+        if rank == count and time.monotonic() - last > 0.10:
             publish()
 
     limit = "infinite" if seconds == "infinite" else f"movetime {seconds * 1000}"
     best = engine.search(limit, count, update)
+    if should_stop and should_stop():
+        return
     if best not in state["legal"]:
         raise RuntimeError("Search did not return a legal move.")
     publish(best)
 
 
+class PersistentAnalysisEngine:
+    """Keep one engine process warm across moves so Hash/TT and threads are reused."""
+
+    def __init__(self, binary, weights=None, nets=()):
+        self.binary = binary
+        self.weights = weights
+        self.nets = tuple(nets or ())
+        self._state_lock = Lock()
+        self._search_lock = Lock()
+        self._engine = None
+        self._cfg = None
+        self._gen = 0
+
+    def preempt(self):
+        with self._state_lock:
+            self._gen += 1
+            gen = self._gen
+            eng = self._engine
+        if eng is not None:
+            eng.stop()
+        return gen
+
+    def is_stale(self, gen):
+        return self._gen != gen
+
+    def acquire(self, threads, hash_mb):
+        cfg = (threads, hash_mb, self.nets)
+        if self._engine is None or not self._engine.alive() or self._cfg != cfg:
+            self._close_unlocked()
+            eng = Engine(self.binary, threads=threads, hash_mb=hash_mb, weights=self.weights)
+            for name, path in self.nets:
+                eng.send(f"setoption name {name} value {path}")
+            if self.nets:
+                eng.send("isready")
+                eng.until("readyok")
+            with self._state_lock:
+                self._engine = eng
+                self._cfg = cfg
+        return self._engine
+
+    def clear_hash(self):
+        gen = self.preempt()
+        with self._search_lock:
+            if self._engine is not None and self._engine.alive():
+                self._engine.new_game()
+        return gen
+
+    def _close_unlocked(self):
+        with self._state_lock:
+            eng = self._engine
+            self._engine = None
+            self._cfg = None
+        if eng is not None:
+            eng.close()
+
+    def close(self):
+        self.preempt()
+        with self._search_lock:
+            self._close_unlocked()
+
+
 @contextmanager
-def stop_on_disconnect(connection, engine):
-    """A solved position can stay silent until stopped, with no writes to detect a closed tab."""
+def stop_on_disconnect(connection, engine, stop_flag=None):
+    """Stop the active search if the browser closes or aborts without killing the engine."""
     finished = Event()
 
     def watch():
-        while not finished.wait(0.2):
+        while not finished.wait(0.1):
             try:
                 if not select.select([connection], [], [], 0)[0] or connection.recv(1, socket.MSG_PEEK):
                     continue
             except OSError:
                 pass
-            # Only this request owns the search process. Quit also works if the
-            # browser disconnected just before the engine received 'go'.
-            try:
-                engine.send("quit")
-            except (OSError, ValueError):
-                pass
+            if stop_flag is not None:
+                stop_flag.set()
+            engine.stop()
             return
 
     thread = Thread(target=watch, daemon=True)
@@ -275,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
             seconds, count = data.get("seconds"), data.get("lines")
             timed = type(seconds) is int and seconds in (1, 3, 10, 30, 60)
             infinite = seconds == "infinite" and data.get("mode") == "study"
-            if not (timed or infinite) or type(count) is not int or count not in (1, 3):
+            if not (timed or infinite) or type(count) is not int or not 1 <= count <= 5:
                 raise ValueError("Unsupported search settings.")
             threads = data.get("threads", getattr(self.server, "threads", THREADS))
             hash_mb = data.get("hash", getattr(self.server, "hash_mb", HASH_MB))
@@ -283,12 +350,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(f"Threads must be between 1 and {CPUS}.")
             if type(hash_mb) is not int or hash_mb not in HASH_CHOICES:
                 raise ValueError("Unsupported hash size.")
-            with SEARCH_SLOTS, Engine(self.server.binary, threads=threads, hash_mb=hash_mb,
-                                      weights=self.server.weights) as engine:
-                for name, path in getattr(self.server, "nets", ()):
-                    engine.send(f"setoption name {name} value {path}")
-                with stop_on_disconnect(self.connection, engine) if infinite else nullcontext():
-                    analyze(engine, state, seconds, count, self.server.lookup, self.emit)
+            pool = self.server.analysis_pool
+            gen = pool.preempt()
+            disconnected = Event()
+            with pool._search_lock:
+                if pool.is_stale(gen):
+                    return
+                engine = pool.acquire(threads, hash_mb)
+                if pool.is_stale(gen):
+                    return
+                should_stop = lambda: disconnected.is_set() or pool.is_stale(gen)
+                with stop_on_disconnect(self.connection, engine, disconnected):
+                    analyze(engine, state, seconds, count, self.server.lookup, self.emit, should_stop)
         except (BrokenPipeError, ConnectionResetError):
             pass  # The browser changed position. Engine.__exit__ stops its search.
         except (ValueError, RuntimeError, OSError) as exc:
@@ -312,14 +385,18 @@ def board_session(server, binary, weights=None, identity=None, db_path=None):
     server.binary, server.weights = binary, weights
     server.champion = identity
     server.db_path = db_path if db_path is not None else DEFAULT_DB
-    with server, Engine(binary, hash_mb=8, weights=weights) as rules:
-        @lru_cache(maxsize=3072)
-        def lookup(fen, moves):
-            with RULES_LOCK:
-                return rules.state(fen, moves)
+    server.analysis_pool = PersistentAnalysisEngine(binary, weights=weights, nets=getattr(server, "nets", ()))
+    try:
+        with server, Engine(binary, hash_mb=8, weights=weights) as rules:
+            @lru_cache(maxsize=16384)
+            def lookup(fen, moves):
+                with RULES_LOCK:
+                    return rules.state(fen, moves)
 
-        server.lookup = lookup
-        yield f"http://127.0.0.1:{server.server_port}/"
+            server.lookup = lookup
+            yield f"http://127.0.0.1:{server.server_port}/"
+    finally:
+        server.analysis_pool.close()
 
 
 def main():
