@@ -182,6 +182,15 @@ def run_workers(args):
         return 1
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    for net in (args.before_net, args.six_net):
+        if net and not Path(net).is_file():
+            print(f"ERROR: net not found: {net}")
+            return 1
+    existing = sorted(out_dir.glob("shard_*.tdat"))
+    if existing and not args.overwrite:
+        print(f"ERROR: {out_dir} already has {len(existing)} shard(s). Use a new --out folder "
+              f"(and a new --seed) or pass --overwrite.")
+        return 1
 
     w = max(1, args.workers)
     base_n = args.positions // w
@@ -210,6 +219,9 @@ def run_workers(args):
                         st["done"] = True
             elif s.startswith("datagen error"):
                 print(f"[worker {idx:02d}] {s}", flush=True)
+            elif s.startswith("info string") and "NNUE" in s:
+                if idx == 0 or "loaded" not in s:
+                    print(f"[worker {idx:02d}] {s}", flush=True)
 
     def handle_sig(signum, frame):
         if not stop_flag.is_set():
@@ -236,7 +248,6 @@ def run_workers(args):
             continue
         shard = out_dir / f"shard_{i:02d}.tdat"
         cmd = [
-            str(engine),
             "datagen",
             "out", str(shard),
             "positions", str(n_i),
@@ -246,14 +257,22 @@ def run_workers(args):
             "randplies", str(args.randplies),
             "mode", args.mode,
         ]
+        # With nets, options must be set before datagen runs, so drive the engine over stdin.
+        nets = [(name, path) for name, path in (("BeforeNNUE", args.before_net), ("SixNNUE", args.six_net)) if path]
         p = subprocess.Popen(
-            cmd,
+            [str(engine)] + ([] if nets else cmd),
+            stdin=subprocess.PIPE if nets else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        if nets:
+            script = "setoption name UCI_Variant value trapdoor\n"
+            script += "".join(f"setoption name {name} value {Path(path).resolve()}\n" for name, path in nets)
+            p.stdin.write(script + " ".join(cmd) + "\nquit\n")
+            p.stdin.close()
         procs.append(p)
         th = threading.Thread(target=reader, args=(i, p), daemon=True)
         th.start()
@@ -329,6 +348,9 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--mode", choices=("predrop", "early", "both", "postdrop"), default="both")
     parser.add_argument("--out", type=Path, default=Path("shards"))
+    parser.add_argument("--overwrite", action="store_true", help="Allow replacing shards in --out")
+    parser.add_argument("--before-net", type=Path, help="Pre-drop TDNN net for the search (gen 2+ data)")
+    parser.add_argument("--six-net", type=Path, help="Post-drop TDNN net for the search")
     args = parser.parse_args()
 
     if args.inspect:

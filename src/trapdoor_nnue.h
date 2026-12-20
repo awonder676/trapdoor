@@ -27,6 +27,7 @@ struct alignas(32) Net {
     alignas(32) int32_t out_b[MAX_BUCKETS];
 
     bool     loaded      = false;
+    bool     fast_dot    = false;  // |out_w| <= 127 and qa <= 255: 16-bit madd SCReLU is exact
     int      target_id   = 0;
     int      L1          = 0;
     int      num_buckets = 0;
@@ -38,6 +39,7 @@ struct alignas(32) Net {
 
     void unload() {
         loaded      = false;
+        fast_dot    = false;
         target_id   = 0;
         L1          = 0;
         num_buckets = 0;
@@ -112,6 +114,7 @@ inline void moveN(int16_t* dst, const int16_t* subRow, const int16_t* addRow, in
 }
 
 int64_t screlu_dot_side(const int16_t* acc, const int16_t* w, int n, int qa);
+int64_t screlu_dot_side_fast(const int16_t* acc, const int16_t* w, int n, int qa);
 
 int evaluate_before(const Position& pos);
 int evaluate_six(const Position& pos);

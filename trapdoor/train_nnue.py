@@ -22,6 +22,9 @@ Examples:
   # Train Gen 1/2 Moves 1-12 (Before) NNUE across 1 or more box directories:
   python trapdoor/train_nnue.py --data b1 b2 b3 --target predrop --hidden 256 --epochs 30 \\
       --batch-size 16384 --wdl-weight 0.5 --export-bin before_nnue.bin
+
+Validation is the last 2% of every shard (whole unseen games). The eval->WDL scale is fitted
+from the data (--scale auto) and written to the .bin header, so engine centipawns stay consistent.
 """
 import argparse
 from pathlib import Path
@@ -35,8 +38,8 @@ import numpy as np
 
 RECORD_SIZE = 32
 QA = 255
-QB = 64
-SCALE = 400
+QB = 128  # |out_w_q| must stay <= 127 so the engine can use the fast 16-bit SCReLU dot product
+SCALE = 400  # default only; train() fits the real eval->WDL scale unless --scale is given
 MAGIC = b"TDNN0001"
 
 
@@ -95,6 +98,68 @@ def load_raw_records(data_paths, target="predrop", max_samples=None):
     if max_samples is not None and len(raw) > max_samples:
         raw = raw[:max_samples]
     return raw
+
+
+def _filter_target(arr, target):
+    left = arr[:, 27]
+    if target == "predrop":
+        return arr[left > 0]
+    if target == "postdrop":
+        return arr[left == 0]
+    if target != "all":
+        raise ValueError(f"Unknown target: {target}")
+    return arr
+
+
+def load_split_records(data_paths, target="predrop", val_frac=0.02, max_samples=None):
+    """Split by games, not positions: the last val_frac of every shard is validation.
+
+    Shards are written game by game, so a contiguous tail holds whole games (at most one
+    game per shard straddles the cut). A random position split leaks: positions from the
+    same game land in both sets and the validation loss looks much better than it is.
+    """
+    files = _discover_tdat_files(data_paths)
+    trn_chunks, val_chunks = [], []
+    total = 0
+    for f in files:
+        size = f.stat().st_size
+        if size % RECORD_SIZE != 0:
+            raise ValueError(f"{f} size ({size}) is not a multiple of {RECORD_SIZE}")
+        arr = _filter_target(np.fromfile(str(f), dtype=np.uint8).reshape(-1, RECORD_SIZE), target)
+        if max_samples is not None:
+            arr = arr[: max(0, max_samples - total)]
+        if len(arr) < 2:
+            continue
+        n_val = max(1, int(round(len(arr) * val_frac)))
+        trn_chunks.append(arr[:-n_val])
+        val_chunks.append(arr[-n_val:])
+        total += len(arr)
+        if max_samples is not None and total >= max_samples:
+            break
+    if not trn_chunks:
+        raise ValueError(f"No samples matched target={target!r} in {data_paths}")
+    trn = np.ascontiguousarray(np.concatenate(trn_chunks))
+    val = np.ascontiguousarray(np.concatenate(val_chunks))
+    return trn, val, len(files)
+
+
+def fit_wdl_scale(raw, n=2_000_000, seed=0):
+    """Scale s minimising MSE(sigmoid(score/s), result); makes the score and WDL targets agree."""
+    rng = np.random.default_rng(seed)
+    if len(raw) > n:
+        raw = raw[rng.choice(len(raw), size=n, replace=False)]
+    score = raw[:, 24:26].copy().view("<i2").reshape(-1).astype(np.float64)
+    result = raw[:, 28].astype(np.float64) * 0.5
+    keep = np.abs(score) < 3000  # mate/TB scores carry no scale information
+    score, result = score[keep], result[keep]
+    best = None
+    for s in range(50, 1001, 5):
+        p = 1.0 / (1.0 + np.exp(-score / s))
+        mse = float(np.mean((p - result) ** 2))
+        if best is None or mse < best[1]:
+            best = (s, mse)
+    p400 = 1.0 / (1.0 + np.exp(-score / 400.0))
+    return best[0], best[1], float(np.mean((p400 - result) ** 2))
 
 
 def unpack_tdat_batch(raw, target="predrop"):
@@ -349,7 +414,7 @@ def export_quantized_bin(model, out_bin, target, num_buckets, qa=QA, qb=QB, scal
     return ft_w, ft_b, out_w, out_b
 
 
-def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out_b_q):
+def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out_b_q, qb=QB, scale=SCALE):
     import torch
 
     n_chk = min(2048, raw_val.shape[0])
@@ -360,7 +425,7 @@ def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out
 
     with torch.no_grad():
         wf32, bf32, _, stm, bkt, _, _ = unpacker.unpack(torch.from_numpy(sample_raw).to(device))
-        cp_float = (model(wf32, bf32, stm, bkt) * SCALE).cpu().numpy()
+        cp_float = (model(wf32, bf32, stm, bkt) * scale).cpu().numpy()
 
     # Exact int64 quantized forward pass
     ft_w_i64 = ft_w_q.astype(np.int64)
@@ -384,11 +449,12 @@ def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out
         sq = act * act
         b_idx = int(batch["bucket"][i])
         raw_sum = int((sq * out_w_i64[b_idx]).sum() + out_b_i64[b_idx])
-        cp_quant[i] = sign * raw_sum * SCALE / (QA * QA * QB)
+        cp_quant[i] = sign * raw_sum * scale / (QA * QA * qb)
 
     mae = float(np.mean(np.abs(cp_float - cp_quant)))
     max_err = float(np.max(np.abs(cp_float - cp_quant)))
-    print(f"Float32 vs Int16 Quantized check ({n_chk} pos): MAE={mae:.2f} cp, Max={max_err:.2f} cp")
+    print(f"Float32 vs Int16 Quantized check ({n_chk} pos): MAE={mae:.2f} cp, Max={max_err:.2f} cp | "
+          f"max |out_w_q|={int(np.abs(out_w_q).max())} (<=127 enables the engine's fast path)")
 
 
 def _iter_prefetched_batches(raw_np, order_np, bs, device):
@@ -440,18 +506,20 @@ def train(args):
         torch.backends.cuda.matmul.allow_tf32 = True
     print(f"Device: {device} | Loading data from {args.data} (target={args.target})...", flush=True)
 
-    raw = load_raw_records(args.data, target=args.target, max_samples=args.max_samples)
-    n_total = raw.shape[0]
+    trn_raw, val_raw, n_files = load_split_records(
+        args.data, target=args.target, val_frac=args.val_frac, max_samples=args.max_samples)
+    n_trn, n_val = trn_raw.shape[0], val_raw.shape[0]
+    print(f"Loaded {n_trn + n_val:,} samples from {n_files} shard(s): train={n_trn:,}, "
+          f"val={n_val:,} (last {args.val_frac:.1%} of each shard = unseen games)", flush=True)
+
+    if args.scale == "auto":
+        scale, mse_fit, mse400 = fit_wdl_scale(trn_raw, seed=args.seed)
+        print(f"Eval->WDL scale fit: {scale} (MSE {mse_fit:.4f}; old fixed 400 gave {mse400:.4f})", flush=True)
+    else:
+        scale = int(args.scale)
+    qb = args.qb
+    out_clip = 127.0 / qb
     rng = np.random.default_rng(args.seed)
-    n_val = max(1, min(int(0.02 * n_total), 200000))
-    val_idx = rng.choice(n_total, size=n_val, replace=False)
-    is_val = np.zeros(n_total, dtype=bool)
-    is_val[val_idx] = True
-    val_raw = np.ascontiguousarray(raw[is_val])
-    trn_raw = np.ascontiguousarray(raw[~is_val])
-    del raw, is_val, val_idx
-    n_trn = trn_raw.shape[0]
-    print(f"Loaded {n_total:,} samples: train={n_trn:,}, val={n_val:,}", flush=True)
 
     gpu_resident = False
     if device.type == "cuda" and args.gpu_resident != "off":
@@ -483,7 +551,7 @@ def train(args):
 
     bs = args.batch_size
     wdl_w = args.wdl_weight
-    inv_scale = 1.0 / float(SCALE)
+    inv_scale = 1.0 / float(scale)
 
     def eval_val():
         model.eval()
@@ -525,7 +593,7 @@ def train(args):
                     model.ft.weight.clamp_(-1.98, 1.98)
                     model.ft.weight[768].zero_()
                     model.ft_bias.clamp_(-1.98, 1.98)
-                    model.out_w.clamp_(-8.0, 8.0)
+                    model.out_w.clamp_(-out_clip, out_clip)
 
                 trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
         else:
@@ -549,7 +617,7 @@ def train(args):
                     model.ft.weight.clamp_(-1.98, 1.98)
                     model.ft.weight[768].zero_()
                     model.ft_bias.clamp_(-1.98, 1.98)
-                    model.out_w.clamp_(-8.0, 8.0)
+                    model.out_w.clamp_(-out_clip, out_clip)
 
                 trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
 
@@ -574,8 +642,8 @@ def train(args):
     if args.checkpoint and Path(args.checkpoint).exists():
         model.load_state_dict(torch.load(args.checkpoint, map_location=device))
     if args.export_bin:
-        q = export_quantized_bin(model, args.export_bin, args.target, num_buckets)
-        check_quant_equivalence(model, val_raw, args.target, *q)
+        q = export_quantized_bin(model, args.export_bin, args.target, num_buckets, qb=qb, scale=scale)
+        check_quant_equivalence(model, val_raw, args.target, *q, qb=qb, scale=scale)
 
 
 def main():
@@ -590,6 +658,9 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--wdl-weight", type=float, default=0.5, help="Blend: w*WDL + (1-w)*sigmoid(score/400)")
     parser.add_argument("--max-samples", type=int, help="Optional cap on loaded positions")
+    parser.add_argument("--val-frac", type=float, default=0.02, help="Tail of each shard held out as unseen games")
+    parser.add_argument("--scale", default="auto", help="Eval->WDL sigmoid scale in cp, or 'auto' to fit it")
+    parser.add_argument("--qb", type=int, default=QB, help="Output weight quantization (<=127/max|w| keeps the fast path)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument(

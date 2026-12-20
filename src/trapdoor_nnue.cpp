@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "misc.h"
@@ -80,7 +81,12 @@ bool load_net(Net& net, const std::string& path, const char* label) {
         return false;
     }
 
+    int max_out = 0;
+    for (size_t i = 0; i < n_out_w; ++i)
+        max_out = std::max(max_out, std::abs(int(net.out_w[i])));
+
     net.loaded      = true;
+    net.fast_dot    = max_out <= 127 && qa <= 255;
     net.target_id   = int(target_id);
     net.L1          = int(L1);
     net.num_buckets = int(num_buckets);
@@ -93,7 +99,8 @@ bool load_net(Net& net, const std::string& path, const char* label) {
     sync_cout << "info string " << label << " loaded: " << path
               << " (target=" << net.target_id << " L1=" << net.L1
               << " buckets=" << net.num_buckets << " qa=" << net.qa
-              << " qb=" << net.qb << " scale=" << net.scale << ")" << sync_endl;
+              << " qb=" << net.qb << " scale=" << net.scale
+              << (net.fast_dot ? " fast_dot=on" : " fast_dot=off (max |out_w| > 127)") << ")" << sync_endl;
     return true;
 }
 
@@ -149,9 +156,12 @@ int eval_net(const Net& net, const Position& pos, uint8_t expectedMode) {
     const int      bucket = compute_bucket(net, pos.plies_to_drop());
     const int16_t* outW   = net.out_w + size_t(bucket) * 2 * L1;
 
-    int64_t rawSum = screlu_dot_side(stmAcc, outW, L1, net.qa)
-                   + screlu_dot_side(oppAcc, outW + L1, L1, net.qa)
-                   + int64_t(net.out_b[bucket]);
+    int64_t rawSum = net.fast_dot
+                       ? screlu_dot_side_fast(stmAcc, outW, L1, net.qa)
+                           + screlu_dot_side_fast(oppAcc, outW + L1, L1, net.qa)
+                       : screlu_dot_side(stmAcc, outW, L1, net.qa)
+                           + screlu_dot_side(oppAcc, outW + L1, L1, net.qa);
+    rawSum += int64_t(net.out_b[bucket]);
 
 #ifndef NDEBUG
     int64_t refSum = int64_t(net.out_b[bucket]);
@@ -213,6 +223,29 @@ int64_t screlu_dot_side(const int16_t* acc, const int16_t* w, int n, int qa) {
         sum += a * a * int64_t(w[i]);
     }
     return sum;
+#endif
+}
+
+// Exact when |w| <= 127 and qa <= 255: a*w fits int16 (<= 32385) and each madd lane adds two
+// products a*w*a <= 8.26e6, so 8 lanes x L1/16 steps stay far below INT32_MAX for L1 <= 512.
+int64_t screlu_dot_side_fast(const int16_t* acc, const int16_t* w, int n, int qa) {
+#ifdef __AVX2__
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i cap  = _mm256_set1_epi16(int16_t(qa));
+    __m256i       sum  = _mm256_setzero_si256();
+    for (int i = 0; i < n; i += 16)
+    {
+        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
+        a         = _mm256_min_epi16(_mm256_max_epi16(a, zero), cap);
+        __m256i v = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        sum       = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_mullo_epi16(a, v), a));
+    }
+    __m128i s4 = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+    s4         = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, _MM_SHUFFLE(1, 0, 3, 2)));
+    s4         = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, _MM_SHUFFLE(2, 3, 0, 1)));
+    return int64_t(_mm_cvtsi128_si32(s4));
+#else
+    return screlu_dot_side(acc, w, n, qa);
 #endif
 }
 
