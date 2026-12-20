@@ -52,6 +52,50 @@ class Study {
     }
   }
 
+  promoteOne(index) {
+    let parent=this.root, targetParent=null, targetNode=null;
+    for (const node of this.line.slice(0,index)) {
+      if (parent.children[0]!==node) {
+        targetParent=parent;
+        targetNode=node;
+      }
+      parent=node;
+    }
+    if (!targetNode) return false;
+    const siblings=targetParent.children;
+    siblings.splice(siblings.indexOf(targetNode),1);
+    siblings.unshift(targetNode);
+    return true;
+  }
+
+  deleteLine(index) {
+    if (index<=0) return null;
+    let parent=this.root, branchParent=null, branchNode=null, branchIdx=-1;
+    const prefix=this.line.slice(0,index);
+    prefix.forEach((node,i)=>{
+      if (parent.children[0]!==node) {
+        branchParent=parent;
+        branchNode=node;
+        branchIdx=i;
+      }
+      parent=node;
+    });
+    if (branchNode) {
+      const siblings=branchParent.children;
+      siblings.splice(siblings.indexOf(branchNode),1);
+      const keep=prefix.slice(0,branchIdx);
+      this.select(keep);
+      return keep.map(n=>n.move);
+    }
+    // On main line: truncate from the current move onward.
+    const cutParent=index>1 ? prefix[index-2] : this.root;
+    const cutNode=prefix[index-1];
+    cutParent.children.splice(cutParent.children.indexOf(cutNode),1);
+    const keep=prefix.slice(0,index-1);
+    this.select(keep);
+    return keep.map(n=>n.move);
+  }
+
   static free(move) {
     return move && move.slice(0,2)===move.slice(2,4);
   }

@@ -315,7 +315,10 @@ function drawHistory() {
   $('first').disabled=$('prev').disabled=!cursor();
   $('last').disabled=$('nextMove').disabled=cursor()===study.line.length;
   $('copyMoves').disabled=!study.line.length;
-  $('makeMain').hidden=!study.isVariation(cursor());
+  const inVar=study.isVariation(cursor());
+  $('promoteVar').disabled=!inVar;
+  $('makeMain').disabled=!inVar;
+  $('deleteLine').disabled=!cursor();
   syncAnnoBar();
 }
 function render() {
@@ -677,11 +680,25 @@ $('last').onclick=()=>go(study.line.length);
 $('reverse').onclick=()=>{flipped=!flipped;drawBoard();};
 $('fen').onclick=()=>copy(state.fen);
 $('copyMoves').onclick=()=>copy(study.notation(state.start?ply(state.start):0));
+$('promoteVar').onclick=()=>{
+  if (!study.promoteOne(cursor())) return;
+  saveStudy();
+  drawHistory();
+  toast('Variation promoted up one level');
+};
 $('makeMain').onclick=()=>{
   study.promote(cursor());
   saveStudy();
   drawHistory();
   toast('Variation promoted to the main line');
+};
+$('deleteLine').onclick=()=>{
+  const inVar=study.isVariation(cursor());
+  const nextMoves=study.deleteLine(cursor());
+  if (!nextMoves) return;
+  saveStudy();
+  loadGame(state.start,nextMoves,{action:'navigate'});
+  toast(inVar?'Variation deleted':'Moves deleted from cursor');
 };
 $('rules').onclick=()=>$('help').showModal();
 function positionSource() {
