@@ -115,6 +115,24 @@ Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth = 0
 
 Value value_to_tt(Value v, int ply);
 Value value_from_tt(Value v, int ply, int r50c);
+inline int correction_value(const Thread* th, const Position& pos) {
+    int   ph = pos.plies_to_drop() ? 0 : 1;
+    Color c  = pos.side_to_move();
+    return (int(th->pawnCorrHist[ph][c][pos.pawn_key() & 16383])
+            + int(th->materialCorrHist[ph][c][pos.material_key(NO_EG_EVAL) & 16383]))
+         / 256;
+}
+inline void update_correction_history(Thread* th, const Position& pos, Depth depth, Value diff) {
+    int   ph         = pos.plies_to_drop() ? 0 : 1;
+    Color c          = pos.side_to_move();
+    int   weight     = std::min(1 + depth, 16);
+    int   scaledDiff = std::clamp(int(diff) * 256, -16384, 16384);
+    auto  update     = [&](int16_t& e) {
+        e = int16_t(std::clamp((int(e) * (256 - weight) + scaledDiff * weight) / 256, -16384, 16384));
+    };
+    update(th->pawnCorrHist[ph][c][pos.pawn_key() & 16383]);
+    update(th->materialCorrHist[ph][c][pos.material_key(NO_EG_EVAL) & 16383]);
+}
 void  update_pv(Move* pv, Move move, Move* childPv);
 void  update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus);
 void  update_quiet_stats(const Position& pos, Stack* ss, Move move, int bonus, int depth);
@@ -762,7 +780,7 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     Key      posKey;
     Move     ttMove, move, excludedMove, bestMove;
     Depth    extension, newDepth;
-    Value    bestValue, value, ttValue, eval, maxValue, probCutBeta;
+    Value    bestValue, value, ttValue, eval, rawEval, maxValue, probCutBeta;
     bool     givesCheck, improving, didLMR, priorCapture;
     bool     captureOrPromotion, doFullDepthSearch, moveCountPruning, ttCapture, singularQuietLMR;
     Piece    movedPiece;
@@ -950,6 +968,7 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     CapturePieceToHistory& captureHistory = thisThread->captureHistory;
 
     // Step 6. Static evaluation of the position
+    rawEval = VALUE_NONE;
     if (ss->inCheck)
     {
         // Skip early pruning when in check
@@ -960,9 +979,18 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     else if (ss->ttHit)
     {
         // Never assume anything about values stored in TT
-        ss->staticEval = eval = tte->eval();
-        if (eval == VALUE_NONE)
-            ss->staticEval = eval = evaluate(pos);
+        rawEval = tte->eval();
+        if (rawEval == VALUE_NONE)
+            rawEval = evaluate(pos);
+
+        int corr = (!threeMan && !dropping && abs(rawEval) < VALUE_KNOWN_WIN)
+                   ? correction_value(thisThread, pos)
+                   : 0;
+        ss->staticEval = eval = (abs(rawEval) < VALUE_KNOWN_WIN)
+                                ? Value(std::clamp(int(rawEval) + corr,
+                                                   int(VALUE_TB_LOSS_IN_MAX_PLY + 1),
+                                                   int(VALUE_TB_WIN_IN_MAX_PLY - 1)))
+                                : rawEval;
 
         // Randomize draw evaluation
         if (eval == VALUE_DRAW)
@@ -975,14 +1003,27 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     else
     {
         // In case of null move search use previous static eval with a different sign
-        // and addition of two tempos
         if ((ss - 1)->currentMove != MOVE_NULL)
-            ss->staticEval = eval = evaluate(pos);
-        else
-            ss->staticEval = eval = -(ss - 1)->staticEval;
+        {
+            rawEval = evaluate(pos);
+            tte->save(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_NONE, MOVE_NONE, rawEval);
 
-        // Save static evaluation into transposition table
-        tte->save(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_NONE, MOVE_NONE, eval);
+            int corr = (!threeMan && !dropping && abs(rawEval) < VALUE_KNOWN_WIN)
+                       ? correction_value(thisThread, pos)
+                       : 0;
+            ss->staticEval = eval = (abs(rawEval) < VALUE_KNOWN_WIN)
+                                    ? Value(std::clamp(int(rawEval) + corr,
+                                                       int(VALUE_TB_LOSS_IN_MAX_PLY + 1),
+                                                       int(VALUE_TB_WIN_IN_MAX_PLY - 1)))
+                                    : rawEval;
+        }
+        else
+        {
+            rawEval        = VALUE_NONE;
+            ss->staticEval = eval = -(ss - 1)->staticEval;
+            // Do not store a corrected null-move child eval into TT
+            tte->save(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_NONE, MOVE_NONE, VALUE_NONE);
+        }
     }
 
     // Use static evaluation difference to improve quiet move ordering
@@ -1004,6 +1045,14 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     // Skip early pruning in case of mandatory capture
     if (threeMan || dropping || (pos.must_capture() && pos.has_capture()))
         goto moves_loop;
+
+    // Step 6b. Shallow Razoring
+    if (!PvNode && depth <= 3 && eval < alpha - 450 - 250 * depth * depth)
+    {
+        Value rValue = qsearch<NonPV>(pos, ss, alpha - 1, alpha);
+        if (rValue < alpha && abs(rValue) < VALUE_TB_WIN_IN_MAX_PLY)
+            return rValue;
+    }
 
     // Step 7. Futility pruning: child node (~50 Elo)
     if (!PvNode && depth < 9 - 3 * pos.blast_on_capture()
@@ -1125,16 +1174,16 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
                     // if transposition table doesn't have equal or more deep info write probCut data into it
                     if (!(ss->ttHit && tte->depth() >= depth - 3 && ttValue != VALUE_NONE))
                         tte->save(posKey, value_to_tt(value, ss->ply), ttPv, BOUND_LOWER, depth - 3,
-                                  move, ss->staticEval);
+                                  move, rawEval);
                     return value;
                 }
             }
         ss->ttPv = ttPv;
     }
 
-    // Step 10. If the position is not in TT, decrease depth by 2
-    if (PvNode && depth >= 6 && !ttMove)
-        depth -= 2;
+    // Step 10. Internal Iterative Reductions (PV and Cut nodes)
+    if (!ttMove && !excludedMove && !dropping && ((PvNode && depth >= 4) || (cutNode && depth >= 6)))
+        depth -= 1;
 
 moves_loop:  // When in check, search starts from here
 
@@ -1318,17 +1367,11 @@ moves_loop:  // When in check, search starts from here
             else if (singularBeta >= beta)
                 return singularBeta;
 
-            // If the eval of ttMove is greater than beta we try also if there is another
-            // move that pushes it over beta, if so also produce a cutoff.
+            // Negative extensions when ttMove is not singular
             else if (ttValue >= beta)
-            {
-                ss->excludedMove = move;
-                value            = search<NonPV>(pos, ss, beta - 1, beta, (depth + 3) / 2, cutNode);
-                ss->excludedMove = MOVE_NONE;
-
-                if (value >= beta)
-                    return beta;
-            }
+                extension = -2;
+            else if (cutNode)
+                extension = -1;
         }
         else if (givesCheck && depth > 6 && abs(ss->staticEval) > Value(100))
             extension = 1;
@@ -1343,7 +1386,7 @@ moves_loop:  // When in check, search starts from here
             extension = 1;
 
         // Add extension to new depth
-        newDepth += extension;
+        newDepth = std::max(newDepth + extension, 0);
         ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension == 2);
 
         // Speculative prefetch as early as possible
@@ -1414,6 +1457,9 @@ moves_loop:  // When in check, search starts from here
                 if (!ss->inCheck)
                     r -= ss->statScore / (14721 - 4434 * pos.captures_to_hand());
             }
+            else
+                r -= captureHistory[movedPiece][to_sq(move)][type_of(pos.piece_on(to_sq(move)))]
+                   / 12000;
 
             // In general we want to cap the LMR depth search at newDepth. But if
             // reductions are really negative and movecount is low, we allow this move
@@ -1436,12 +1482,24 @@ moves_loop:  // When in check, search starts from here
         // Step 17. Full depth search when LMR is skipped or fails high
         if (doFullDepthSearch)
         {
-            value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
+            Depth researchDepth = newDepth;
+            if (didLMR)
+            {
+                bool doDeeperSearch    = !rootNode && bestValue > -VALUE_KNOWN_WIN
+                                      && value < VALUE_KNOWN_WIN
+                                      && value > (bestValue + 45 + 2 * newDepth)
+                                      && ss->ply + newDepth < MAX_PLY - 1
+                                      && newDepth < depth;
+                bool doShallowerSearch = value < bestValue + newDepth;
+                researchDepth          = std::max(newDepth + doDeeperSearch - doShallowerSearch, 1);
+            }
+
+            value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, researchDepth, !cutNode);
 
             // If the move passed LMR update its stats
             if (didLMR && !captureOrPromotion)
             {
-                int bonus = value > alpha ? stat_bonus(newDepth) : -stat_bonus(newDepth);
+                int bonus = value > alpha ? stat_bonus(researchDepth) : -stat_bonus(researchDepth);
 
                 update_continuation_histories(ss, movedPiece, to_sq(move), bonus);
             }
@@ -1573,13 +1631,20 @@ moves_loop:  // When in check, search starts from here
     else if (depth > 3)
         ss->ttPv = ss->ttPv && (ss + 1)->ttPv;
 
-    // Write gathered information in transposition table
+    // Write gathered information in transposition table (store raw uncorrected eval!)
     if (!excludedMove && !(rootNode && thisThread->pvIdx))
         tte->save(posKey, value_to_tt(bestValue, ss->ply), ss->ttPv,
                   bestValue >= beta    ? BOUND_LOWER
                   : PvNode && bestMove ? BOUND_EXACT
                                        : BOUND_UPPER,
-                  depth, bestMove, ss->staticEval);
+                  depth, bestMove, rawEval);
+
+    if (moveCount && !ss->inCheck && !threeMan && !dropping && ss->staticEval != VALUE_NONE
+        && !(bestMove && pos.capture_or_promotion(bestMove))
+        && abs(bestValue) < VALUE_KNOWN_WIN
+        && !(bestValue >= beta && bestValue <= ss->staticEval)
+        && !(bestValue <= alpha && bestValue >= ss->staticEval))
+        update_correction_history(thisThread, pos, depth, Value(bestValue - ss->staticEval));
 
     assert(bestValue > -VALUE_INFINITE && bestValue < VALUE_INFINITE);
 

@@ -17,6 +17,7 @@
 */
 
 #include <cassert>
+#include <cstring>
 
 #include <algorithm>  // For std::count
 #include "movegen.h"
@@ -65,6 +66,8 @@ void Thread::clear() {
     mainHistory.fill(0);
     lowPlyHistory.fill(0);
     captureHistory.fill(0);
+    std::memset(pawnCorrHist, 0, sizeof(pawnCorrHist));
+    std::memset(materialCorrHist, 0, sizeof(materialCorrHist));
 
     for (bool inCheck : {false, true})
         for (StatsType c : {NoCaptures, Captures})
