@@ -32,6 +32,7 @@
 #include "variant.h"
 #include "movegen.h"
 #include "trapdoor_acc.h"
+#include "trapdoor_nnue.h"
 
 namespace Stockfish {
 
@@ -359,7 +360,10 @@ class Position {
     const int16_t* before_white_acc() const { return beforeWhite; }
     const int16_t* before_black_acc() const { return beforeBlack; }
     const int16_t* six_acc() const { return sixAcc; }
+    const int16_t* nnue_w() const { return nnueW; }
+    const int16_t* nnue_b() const { return nnueB; }
     uint8_t        trapdoor_acc_mode() const { return accMode; }
+    uint32_t       trapdoor_nnue_epoch() const { return nnueEpoch; }
 
     void put_piece(Piece pc, Square s, bool isPromoted = false, Piece unpromotedPc = NO_PIECE);
     void remove_piece(Square s);
@@ -405,6 +409,15 @@ class Position {
     alignas(32) int16_t sixAcc[48];
     alignas(32) int16_t beforeWhiteBackup[32];
     alignas(32) int16_t beforeBlackBackup[32];
+    alignas(32) int16_t nnueW[TrapdoorNNUE::MAX_L1];
+    alignas(32) int16_t nnueB[TrapdoorNNUE::MAX_L1];
+    alignas(32) int16_t nnueWBackup[TrapdoorNNUE::MAX_L1];
+    alignas(32) int16_t nnueBBackup[TrapdoorNNUE::MAX_L1];
+    int                 nnueL1       = 0;
+    int                 nnueL1Backup = 0;
+    uint32_t            nnueEpoch       = 0;
+    uint32_t            nnueEpochBackup = 0;
+    uint8_t             accModeBackup   = 0;
     uint8_t             accMode;
     int            pieceCountInHand[COLOR_NB][PIECE_TYPE_NB];
     int            virtualPieces;
@@ -1502,6 +1515,12 @@ inline void Position::put_piece(Piece pc, Square s, bool isPromoted, Piece unpro
     }
     else if (accMode == 2)
         TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+    else if (accMode >= 3)
+    {
+        const int16_t* ftw = (accMode == 3) ? TrapdoorNNUE::BeforeNet.ft_w : TrapdoorNNUE::SixNet.ft_w;
+        TrapdoorNNUE::addN(nnueW, ftw + size_t(TrapdoorNNUE::feat_w(pc, s)) * nnueL1, nnueL1);
+        TrapdoorNNUE::addN(nnueB, ftw + size_t(TrapdoorNNUE::feat_b(pc, s)) * nnueL1, nnueL1);
+    }
 }
 
 inline void Position::remove_piece(Square s) {
@@ -1523,6 +1542,12 @@ inline void Position::remove_piece(Square s) {
     }
     else if (accMode == 2)
         TrapdoorAcc::sub48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+    else if (accMode >= 3)
+    {
+        const int16_t* ftw = (accMode == 3) ? TrapdoorNNUE::BeforeNet.ft_w : TrapdoorNNUE::SixNet.ft_w;
+        TrapdoorNNUE::subN(nnueW, ftw + size_t(TrapdoorNNUE::feat_w(pc, s)) * nnueL1, nnueL1);
+        TrapdoorNNUE::subN(nnueB, ftw + size_t(TrapdoorNNUE::feat_b(pc, s)) * nnueL1, nnueL1);
+    }
 }
 
 inline void Position::move_piece(Square from, Square to) {
@@ -1554,6 +1579,16 @@ inline void Position::move_piece(Square from, Square to) {
             TrapdoorAcc::move48(sixAcc,
                                 TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][from]].v,
                                 TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][to]].v);
+        else if (accMode >= 3)
+        {
+            const int16_t* ftw = (accMode == 3) ? TrapdoorNNUE::BeforeNet.ft_w : TrapdoorNNUE::SixNet.ft_w;
+            TrapdoorNNUE::moveN(nnueW,
+                                ftw + size_t(TrapdoorNNUE::feat_w(pc, from)) * nnueL1,
+                                ftw + size_t(TrapdoorNNUE::feat_w(pc, to)) * nnueL1, nnueL1);
+            TrapdoorNNUE::moveN(nnueB,
+                                ftw + size_t(TrapdoorNNUE::feat_b(pc, from)) * nnueL1,
+                                ftw + size_t(TrapdoorNNUE::feat_b(pc, to)) * nnueL1, nnueL1);
+        }
     }
 }
 

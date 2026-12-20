@@ -538,27 +538,65 @@ void Position::refresh_trapdoor_acc() {
     }
     if (st->wallSquares == 0)
     {
-        std::memset(beforeWhite, 0, sizeof(beforeWhite));
-        std::memset(beforeBlack, 0, sizeof(beforeBlack));
-        for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+        if (TrapdoorNNUE::BeforeNet.loaded)
         {
-            Square s  = pop_lsb(b);
-            Piece  pc = piece_on(s);
-            TrapdoorAcc::add32(beforeWhite, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, s)]);
-            TrapdoorAcc::add32(beforeBlack, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, s)]);
+            const auto& net = TrapdoorNNUE::BeforeNet;
+            nnueL1          = net.L1;
+            nnueEpoch       = net.epoch;
+            std::memcpy(nnueW, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+            std::memcpy(nnueB, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            {
+                Square s  = pop_lsb(b);
+                Piece  pc = piece_on(s);
+                TrapdoorNNUE::addN(nnueW, net.ft_w + size_t(TrapdoorNNUE::feat_w(pc, s)) * nnueL1, nnueL1);
+                TrapdoorNNUE::addN(nnueB, net.ft_w + size_t(TrapdoorNNUE::feat_b(pc, s)) * nnueL1, nnueL1);
+            }
+            accMode = 3;
         }
-        accMode = 1;
+        else
+        {
+            std::memset(beforeWhite, 0, sizeof(beforeWhite));
+            std::memset(beforeBlack, 0, sizeof(beforeBlack));
+            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            {
+                Square s  = pop_lsb(b);
+                Piece  pc = piece_on(s);
+                TrapdoorAcc::add32(beforeWhite, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_w(pc, s)]);
+                TrapdoorAcc::add32(beforeBlack, TrapdoorWeights::Before::Input[TrapdoorAcc::before_index_b(pc, s)]);
+            }
+            accMode = 1;
+        }
     }
     else
     {
-        std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
-        for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+        if (TrapdoorNNUE::SixNet.loaded)
         {
-            Square s  = pop_lsb(b);
-            Piece  pc = piece_on(s);
-            TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+            const auto& net = TrapdoorNNUE::SixNet;
+            nnueL1          = net.L1;
+            nnueEpoch       = net.epoch;
+            std::memcpy(nnueW, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+            std::memcpy(nnueB, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            {
+                Square s  = pop_lsb(b);
+                Piece  pc = piece_on(s);
+                TrapdoorNNUE::addN(nnueW, net.ft_w + size_t(TrapdoorNNUE::feat_w(pc, s)) * nnueL1, nnueL1);
+                TrapdoorNNUE::addN(nnueB, net.ft_w + size_t(TrapdoorNNUE::feat_b(pc, s)) * nnueL1, nnueL1);
+            }
+            accMode = 4;
         }
-        accMode = 2;
+        else
+        {
+            std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
+            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            {
+                Square s  = pop_lsb(b);
+                Piece  pc = piece_on(s);
+                TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+            }
+            accMode = 2;
+        }
     }
 }
 
@@ -1401,7 +1439,17 @@ void Position::drop_rim(bool incremental) {
         {
             std::memcpy(beforeWhiteBackup, beforeWhite, sizeof(beforeWhite));
             std::memcpy(beforeBlackBackup, beforeBlack, sizeof(beforeBlack));
-            accMode = 0;
+            accModeBackup = 1;
+            accMode       = 0;
+        }
+        else if (accMode == 3)
+        {
+            std::memcpy(nnueWBackup, nnueW, size_t(nnueL1) * sizeof(int16_t));
+            std::memcpy(nnueBBackup, nnueB, size_t(nnueL1) * sizeof(int16_t));
+            nnueL1Backup    = nnueL1;
+            nnueEpochBackup = nnueEpoch;
+            accModeBackup   = 3;
+            accMode         = 0;
         }
         // do_move has already advanced the countdown and the piece keys.
         st->key ^= Zobrist::fallenRim ^ Zobrist::castling[st->castlingRights]
@@ -1443,14 +1491,33 @@ void Position::drop_rim(bool incremental) {
             st->key ^= Zobrist::enpassant[file_of(pop_lsb(b))];
         if (var->fastTrapdoor)
         {
-            std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
-            for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+            if (TrapdoorNNUE::SixNet.loaded)
             {
-                Square s  = pop_lsb(b);
-                Piece  pc = piece_on(s);
-                TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+                const auto& net = TrapdoorNNUE::SixNet;
+                nnueL1          = net.L1;
+                nnueEpoch       = net.epoch;
+                std::memcpy(nnueW, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+                std::memcpy(nnueB, net.ft_b, size_t(nnueL1) * sizeof(int16_t));
+                for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+                {
+                    Square s  = pop_lsb(b);
+                    Piece  pc = piece_on(s);
+                    TrapdoorNNUE::addN(nnueW, net.ft_w + size_t(TrapdoorNNUE::feat_w(pc, s)) * nnueL1, nnueL1);
+                    TrapdoorNNUE::addN(nnueB, net.ft_w + size_t(TrapdoorNNUE::feat_b(pc, s)) * nnueL1, nnueL1);
+                }
+                accMode = 4;
             }
-            accMode = 2;
+            else
+            {
+                std::memcpy(sixAcc, TrapdoorAcc::Six::Lookup.bias.v, sizeof(sixAcc));
+                for (Bitboard b = pieces(WHITE) | pieces(BLACK); b;)
+                {
+                    Square s  = pop_lsb(b);
+                    Piece  pc = piece_on(s);
+                    TrapdoorAcc::add48(sixAcc, TrapdoorAcc::Six::Lookup.pieces[TrapdoorAcc::Six::Lookup.index[pc][s]].v);
+                }
+                accMode = 2;
+            }
         }
     }
 }
@@ -1949,9 +2016,22 @@ void Position::undo_move(Move m) {
         }
         if (var->fastTrapdoor)
         {
-            std::memcpy(beforeWhite, beforeWhiteBackup, sizeof(beforeWhite));
-            std::memcpy(beforeBlack, beforeBlackBackup, sizeof(beforeBlack));
-            accMode = 1;
+            if (accModeBackup == 3)
+            {
+                nnueL1    = nnueL1Backup;
+                nnueEpoch = nnueEpochBackup;
+                std::memcpy(nnueW, nnueWBackup, size_t(nnueL1) * sizeof(int16_t));
+                std::memcpy(nnueB, nnueBBackup, size_t(nnueL1) * sizeof(int16_t));
+                accMode = 3;
+            }
+            else if (accModeBackup == 1)
+            {
+                std::memcpy(beforeWhite, beforeWhiteBackup, sizeof(beforeWhite));
+                std::memcpy(beforeBlack, beforeBlackBackup, sizeof(beforeBlack));
+                accMode = 1;
+            }
+            else
+                refresh_trapdoor_acc();
         }
         pc = piece_on(to);
     }

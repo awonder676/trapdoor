@@ -19,7 +19,7 @@ PGO_TMP="$PWD/build_linux_pgo.tdat"
 SRCS=(
     benchmark.cpp bitbase.cpp bitboard.cpp endgame.cpp evaluate.cpp main.cpp
     material.cpp misc.cpp movegen.cpp movepick.cpp pawns.cpp position.cpp psqt.cpp
-    search.cpp thread.cpp timeman.cpp trapdoor_datagen.cpp tt.cpp uci.cpp ucioption.cpp tune.cpp
+    search.cpp thread.cpp timeman.cpp trapdoor_datagen.cpp trapdoor_nnue.cpp tt.cpp uci.cpp ucioption.cpp tune.cpp
     syzygy/tbprobe.cpp partner.cpp parser.cpp piece.cpp variant.cpp xboard.cpp
 )
 

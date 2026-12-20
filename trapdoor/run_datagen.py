@@ -93,9 +93,18 @@ def inspect_shards(target):
     post = 0
     wdl_cnt = Counter()
     left_hist = Counter()
+    seen_pos = set()
+    score_by_wdl = {0: [], 1: [], 2: []}
+    wk_hist = Counter()
+    bk_hist = Counter()
     abs_scores = []
     samples_for_display = []
     rng = random.Random(42)
+
+    def sq_name(sq):
+        if 0 <= sq < 64:
+            return "abcdefgh"[sq & 7] + str((sq >> 3) + 1)
+        return str(sq)
 
     for f in files:
         size = f.stat().st_size
@@ -108,13 +117,18 @@ def inspect_shards(target):
             data = fh.read()
         for off in range(0, len(data), RECORD_SIZE):
             raw = data[off : off + RECORD_SIZE]
-            _, _, score, _, left, wdl, _, _, _ = struct.unpack(RECORD_FMT, raw)
+            occ, pcs, score, stm, left, wdl, _, wk_sq, bk_sq = struct.unpack(RECORD_FMT, raw)
             if left > 0:
                 pre += 1
             else:
                 post += 1
             wdl_cnt[wdl] += 1
             left_hist[left] += 1
+            seen_pos.add((occ, pcs, stm, left))
+            if wdl in score_by_wdl and len(score_by_wdl[wdl]) < 200000:
+                score_by_wdl[wdl].append(score)
+            wk_hist[wk_sq] += 1
+            bk_hist[bk_sq] += 1
             if len(abs_scores) < 200000:
                 abs_scores.append(abs(score))
             if len(samples_for_display) < 3:
@@ -128,12 +142,23 @@ def inspect_shards(target):
     print(f"  Pre-drop (left>0):  {pre:,} ({pre * 100.0 / total:.1f}%)")
     print(f"  Post-drop (left=0): {post:,} ({post * 100.0 / total:.1f}%)")
     print(
+        f"  Unique positions:   {len(seen_pos):,} ({len(seen_pos) * 100.0 / total:.2f}%)"
+    )
+    print(
         f"  WDL (White POV):    W={wdl_cnt[2]:,} ({wdl_cnt[2]*100/total:.1f}%) | "
         f"D={wdl_cnt[1]:,} ({wdl_cnt[1]*100/total:.1f}%) | "
         f"L={wdl_cnt[0]:,} ({wdl_cnt[0]*100/total:.1f}%)"
     )
     if abs_scores:
         print(f"  |score| cp:         mean={statistics.mean(abs_scores):.1f}, median={statistics.median(abs_scores):.1f}, max={max(abs_scores)}")
+    mean_w = f"{statistics.mean(score_by_wdl[2]):+.1f}" if score_by_wdl[2] else "n/a"
+    mean_d = f"{statistics.mean(score_by_wdl[1]):+.1f}" if score_by_wdl[1] else "n/a"
+    mean_l = f"{statistics.mean(score_by_wdl[0]):+.1f}" if score_by_wdl[0] else "n/a"
+    print(f"  mean score by WDL:  1-0={mean_w} cp | 1/2={mean_d} cp | 0-1={mean_l} cp")
+    top_wk = ", ".join(f"{sq_name(k)}:{v*100/total:.1f}%" for k, v in wk_hist.most_common(5))
+    top_bk = ", ".join(f"{sq_name(k)}:{v*100/total:.1f}%" for k, v in bk_hist.most_common(5))
+    print(f"  top White King sqs: {top_wk}")
+    print(f"  top Black King sqs: {top_bk}")
     top_left = ", ".join(f"{k}:{v}" for k, v in sorted(left_hist.items()))
     print(f"  left histogram:     {top_left}")
 

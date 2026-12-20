@@ -27,6 +27,7 @@
 #include "piece.h"
 #include "search.h"
 #include "thread.h"
+#include "trapdoor_nnue.h"
 #include "tt.h"
 #include "uci.h"
 #include "variant.h"
@@ -77,6 +78,14 @@ void on_tb_path(const Option& o) { Tablebases::init(o); }
 
 void on_use_NNUE(const Option&) { Eval::NNUE::init(); }
 void on_eval_file(const Option&) { Eval::NNUE::init(); }
+void on_before_nnue(const Option& o) {
+    TrapdoorNNUE::load_before(std::string(o));
+    Search::clear();
+}
+void on_six_nnue(const Option& o) {
+    TrapdoorNNUE::load_six(std::string(o));
+    Search::clear();
+}
 
 void on_variant_path(const Option& o) {
     std::stringstream ss((std::string) o);
@@ -211,6 +220,8 @@ void init(OptionsMap& o) {
                                       [](const Option& v) { Eval::trapdoorUnsafeExit = int(v); });
     o["Trapdoor Danger"] << Option(Eval::trapdoorDanger, 0, 300,
                                   [](const Option& v) { Eval::trapdoorDanger = int(v); });
+    o["BeforeNNUE"] << Option("<empty>", on_before_nnue);
+    o["SixNNUE"] << Option("<empty>", on_six_nnue);
     o["UCI_AnalyseMode"] << Option(false);
     o["UCI_LimitStrength"] << Option(false);
     o["UCI_Elo"] << Option(1350, 500, 2850);

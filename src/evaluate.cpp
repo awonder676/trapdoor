@@ -36,6 +36,7 @@
 #include "timeman.h"
 #include "trapdoor_weights.h"
 #include "trapdoor_acc.h"
+#include "trapdoor_nnue.h"
 #include "uci.h"
 #include "incbin/incbin.h"
 
@@ -1724,7 +1725,18 @@ Value Eval::evaluate(const Position& pos) {
 
     Value v;
 
-    if (!Eval::useNNUE || !pos.nnue_applicable())
+    if (pos.variant()->fastTrapdoor)
+    {
+        if (pos.plies_to_drop() && TrapdoorNNUE::BeforeNet.loaded)
+            v = Value(TrapdoorNNUE::evaluate_before(pos));
+        else if (!pos.plies_to_drop() && TrapdoorNNUE::SixNet.loaded
+                 && !(pos.pieces(WHITE, PAWN) & pos.promotion_zone(WHITE))
+                 && !(pos.pieces(BLACK, PAWN) & pos.promotion_zone(BLACK)))
+            v = Value(TrapdoorNNUE::evaluate_six(pos));
+        else
+            v = Evaluation<NO_TRACE>(pos).value();
+    }
+    else if (!Eval::useNNUE || !pos.nnue_applicable())
         v = Evaluation<NO_TRACE>(pos).value();
     else
     {
@@ -1825,7 +1837,24 @@ std::string Eval::trace(Position& pos) {
 
     v = pos.side_to_move() == WHITE ? v : -v;
     ss << "\nClassical evaluation   " << to_cp(v) << " (white side)\n";
-    if (Eval::useNNUE && pos.nnue_applicable())
+    if (pos.variant()->fastTrapdoor)
+    {
+        if (pos.plies_to_drop() && TrapdoorNNUE::BeforeNet.loaded)
+        {
+            Value nv = Value(TrapdoorNNUE::evaluate_before(pos));
+            nv       = pos.side_to_move() == WHITE ? nv : -nv;
+            ss << "Trapdoor BeforeNNUE    " << to_cp(nv) << " (white side) [" << TrapdoorNNUE::BeforeNet.path << "]\n";
+        }
+        else if (!pos.plies_to_drop() && TrapdoorNNUE::SixNet.loaded
+                 && !(pos.pieces(WHITE, PAWN) & pos.promotion_zone(WHITE))
+                 && !(pos.pieces(BLACK, PAWN) & pos.promotion_zone(BLACK)))
+        {
+            Value nv = Value(TrapdoorNNUE::evaluate_six(pos));
+            nv       = pos.side_to_move() == WHITE ? nv : -nv;
+            ss << "Trapdoor SixNNUE       " << to_cp(nv) << " (white side) [" << TrapdoorNNUE::SixNet.path << "]\n";
+        }
+    }
+    else if (Eval::useNNUE && pos.nnue_applicable())
     {
         v = NNUE::evaluate(pos, false);
         v = pos.side_to_move() == WHITE ? v : -v;

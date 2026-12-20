@@ -29,7 +29,7 @@ SCORE_RE = re.compile(r"\bscore (cp|mate) (-?\d+)\b")
 
 
 class PersistentEngine:
-    def __init__(self, binary, threads=1, hash_mb=64, overhead_ms=50):
+    def __init__(self, binary, threads=1, hash_mb=64, overhead_ms=50, extra_options=None):
         self.binary = Path(binary)
         self.proc = subprocess.Popen(
             [str(self.binary)],
@@ -46,6 +46,11 @@ class PersistentEngine:
         self.send(f"setoption name Threads value {threads}")
         self.send(f"setoption name Hash value {hash_mb}")
         self.send(f"setoption name Move Overhead value {overhead_ms}")
+        for opt_kv in (extra_options or []):
+            if "=" not in opt_kv:
+                raise ValueError(f"Expected Name=Value for option, got {opt_kv!r}")
+            name, value = opt_kv.split("=", 1)
+            self.send(f"setoption name {name.strip()} value {value.strip()}")
         self.new_game()
 
     def send(self, cmd):
@@ -475,6 +480,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--hash", type=int, default=64)
     parser.add_argument("--overhead", type=int, default=50)
+    parser.add_argument("--cand-opt", action="append", default=[], help="Extra UCI option Name=Value for candidate")
+    parser.add_argument("--base-opt", action="append", default=[], help="Extra UCI option Name=Value for baseline")
     parser.add_argument("--suite", choices=("legacy", "dev", "confirm", "time", "deep"), default="dev")
     parser.add_argument("--book", type=Path, help="JSON opening book from make_book.py (overrides --suite)")
     parser.add_argument("--shard", type=str, help="1-indexed inclusive pair range, e.g. 1-88/128")
@@ -558,8 +565,8 @@ def main():
     slots = []
     for _ in range(n_workers):
         pair = (
-            PersistentEngine(args.cand, threads=1, hash_mb=args.hash, overhead_ms=args.overhead),
-            PersistentEngine(args.base, threads=1, hash_mb=args.hash, overhead_ms=args.overhead),
+            PersistentEngine(args.cand, threads=1, hash_mb=args.hash, overhead_ms=args.overhead, extra_options=args.cand_opt),
+            PersistentEngine(args.base, threads=1, hash_mb=args.hash, overhead_ms=args.overhead, extra_options=args.base_opt),
         )
         slots.append(pair)
         slot_queue.put(pair)
