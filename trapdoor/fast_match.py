@@ -24,6 +24,8 @@ from match import opening_set  # noqa: E402
 
 NODES_TIME_RE = re.compile(r"\bnodes (\d+)\b.*\btime (\d+)\b")
 NODES_RE = re.compile(r"\bnodes (\d+)\b")
+DEPTH_RE = re.compile(r"\bdepth (\d+)\b")
+SCORE_RE = re.compile(r"\bscore (cp|mate) (-?\d+)\b")
 
 
 class PersistentEngine:
@@ -100,16 +102,31 @@ class PersistentEngine:
         best = best_line.split()[1]
         nodes = 0
         search_ms = 0
+        depth = 0
+        stype = ""
+        score = 0
         for ln in reversed(lines):
-            m = NODES_TIME_RE.search(ln)
-            if m:
-                nodes = int(m.group(1))
-                search_ms = int(m.group(2))
+            if nodes == 0:
+                m = NODES_TIME_RE.search(ln)
+                if m:
+                    nodes = int(m.group(1))
+                    search_ms = int(m.group(2))
+                else:
+                    m2 = NODES_RE.search(ln)
+                    if m2:
+                        nodes = int(m2.group(1))
+            if depth == 0:
+                md = DEPTH_RE.search(ln)
+                if md:
+                    depth = int(md.group(1))
+            if not stype:
+                ms = SCORE_RE.search(ln)
+                if ms:
+                    stype = ms.group(1)
+                    score = int(ms.group(2))
+            if nodes and depth and stype:
                 break
-            m2 = NODES_RE.search(ln)
-            if m2 and nodes == 0:
-                nodes = int(m2.group(1))
-        return best, elapsed_ms, nodes, search_ms
+        return best, elapsed_ms, nodes, search_ms, {"depth": depth, "stype": stype, "score": score}
 
     def close(self):
         try:
@@ -134,7 +151,17 @@ def parse_tc(tc_str):
     return int(round(base_s * 1000)), int(round(inc_s * 1000))
 
 
-def play_game(cand_eng, base_eng, opening, cand_color, base_ms, inc_ms, grace_ms=500):
+def play_game(
+    cand_eng,
+    base_eng,
+    opening,
+    cand_color,
+    base_ms,
+    inc_ms,
+    grace_ms=500,
+    opening_idx=None,
+    record_log=False,
+):
     """Play one game. cand_color: 0 if cand plays White, 1 if cand plays Black."""
     cand_eng.new_game()
     base_eng.new_game()
@@ -146,6 +173,7 @@ def play_game(cand_eng, base_eng, opening, cand_color, base_ms, inc_ms, grace_ms
         "cand": {"nodes": 0, "time_ms": 0.0, "search_ms": 0, "moves": 0},
         "base": {"nodes": 0, "time_ms": 0.0, "search_ms": 0, "moves": 0},
     }
+    move_log = [] if record_log else None
     reason = "limit"
     result = "1/2-1/2"
     timeout_flag = False
@@ -167,12 +195,28 @@ def play_game(cand_eng, base_eng, opening, cand_color, base_ms, inc_ms, grace_ms
             break
 
         eng.position(moves)
-        best, elapsed_ms, nodes, search_ms = eng.go_tc(rem_ms[0], rem_ms[1], inc_ms, inc_ms)
+        best, elapsed_ms, nodes, search_ms, info = eng.go_tc(rem_ms[0], rem_ms[1], inc_ms, inc_ms)
         rem_ms[stm] -= elapsed_ms
         stats[role]["nodes"] += nodes
         stats[role]["time_ms"] += elapsed_ms
         stats[role]["search_ms"] += search_ms
         stats[role]["moves"] += 1
+
+        if record_log:
+            move_log.append({
+                "ply": plies,
+                "side": "W" if stm == 0 else "B",
+                "role": role,
+                "move": best,
+                "left": state["left"],
+                "legal_n": len(state["legal"]),
+                "depth": info["depth"],
+                "stype": info["stype"],
+                "score": info["score"],
+                "nodes": nodes,
+                "ms": round(elapsed_ms, 1),
+                "rem_ms": round(rem_ms[stm], 1),
+            })
 
         if rem_ms[stm] < -grace_ms:
             timeout_flag = True
@@ -202,9 +246,11 @@ def play_game(cand_eng, base_eng, opening, cand_color, base_ms, inc_ms, grace_ms
         score_str = "L"
         pts = 0.0
 
-    return {
+    rec = {
         "opening": opening,
         "cand_color": "white" if cand_color == 0 else "black",
+        "cand_name": cand_eng.binary.stem,
+        "base_name": base_eng.binary.stem,
         "score": score_str,
         "points": pts,
         "result": result,
@@ -215,6 +261,11 @@ def play_game(cand_eng, base_eng, opening, cand_color, base_ms, inc_ms, grace_ms
         "stats": stats,
         "moves": " ".join(moves),
     }
+    if opening_idx is not None:
+        rec["opening_idx"] = opening_idx
+    if record_log:
+        rec["move_log"] = move_log
+    return rec
 
 
 def logistic_elo(p):
@@ -268,10 +319,157 @@ def pentanomial_stats(penta, elo0=0.0, elo1=15.0):
     }
 
 
+def parse_shard(shard_str, total):
+    if not shard_str:
+        return 1, total
+    left, denom = shard_str.split("/")
+    if int(denom) != total:
+        raise ValueError(f"Shard denominator {denom} does not match total pairs {total}")
+    if "-" in left:
+        a, b = map(int, left.split("-", 1))
+    else:
+        a = b = int(left)
+    if not (1 <= a <= b <= total):
+        raise ValueError(f"Invalid shard range {shard_str} for total={total}")
+    return a, b
+
+
+def _fmt_score(stype, score):
+    if stype == "mate":
+        return f"#{score:+d}"
+    if stype == "cp":
+        return f"{score / 100.0:+.2f}"
+    return "0.00"
+
+
+def write_pgn(games, out_path, cand_name, base_name, tc, event="Trapdoor Match"):
+    """Write PGN-formatted games with UCI moves and per-move eval/depth/clock comments."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(
+        games,
+        key=lambda g: (g.get("opening_idx", 0), 0 if g.get("cand_color") == "white" else 1),
+    )
+    blocks = []
+    for g in ordered:
+        w = cand_name if g["cand_color"] == "white" else base_name
+        b = base_name if g["cand_color"] == "white" else cand_name
+        headers = [
+            f'[Event "{event}"]',
+            '[Site "Local"]',
+            f'[White "{w}"]',
+            f'[Black "{b}"]',
+            f'[Result "{g["result"]}"]',
+            f'[Termination "{g["reason"]}"]',
+            f'[TimeControl "{tc}"]',
+            '[Variant "Trapdoor"]',
+            f'[Opening "{g.get("opening", "")}"]',
+            f'[OpeningIndex "{g.get("opening_idx", -1)}"]',
+            f'[Plies "{g.get("plies", 0)}"]',
+        ]
+        opening_moves = g.get("opening", "").split()
+        all_moves = g.get("moves", "").split()
+        log_by_pos = {}
+        if g.get("move_log"):
+            for idx_m, entry in enumerate(g["move_log"]):
+                log_by_pos[len(opening_moves) + idx_m] = entry
+
+        tokens = []
+        ply_counter = 0
+        for i, mv in enumerate(all_moves):
+            is_free_promo = len(mv) >= 4 and mv[:2] == mv[2:4]
+            if ply_counter % 2 == 0 and (i == 0 or not is_free_promo or len(tokens) == 0 or not tokens[-1].endswith("}")):
+                move_no = ply_counter // 2 + 1
+                if not tokens or ply_counter % 2 == 0 and not (i > 0 and len(all_moves[i - 1]) >= 4 and all_moves[i - 1][:2] == all_moves[i - 1][2:4]):
+                    tokens.append(f"{move_no}.")
+            elif not tokens:
+                tokens.append(f"{ply_counter // 2 + 1}...")
+            tokens.append(mv)
+            entry = log_by_pos.get(i)
+            if entry:
+                sc = _fmt_score(entry.get("stype", ""), entry.get("score", 0))
+                d = entry.get("depth", 0)
+                t_ms = entry.get("ms", 0.0)
+                clk_s = entry.get("rem_ms", 0.0) / 1000.0
+                tokens.append(f"{{{sc} d={d} t={t_ms:.0f}ms clk={clk_s:.1f}s}}")
+            if not is_free_promo:
+                ply_counter += 1
+        tokens.append(g["result"])
+
+        # Soft-wrap movetext at ~90 chars
+        lines = []
+        cur = ""
+        for tok in tokens:
+            if cur and len(cur) + 1 + len(tok) > 90:
+                lines.append(cur)
+                cur = tok
+            else:
+                cur = f"{cur} {tok}" if cur else tok
+        if cur:
+            lines.append(cur)
+        blocks.append("\n".join(headers) + "\n\n" + "\n".join(lines) + "\n")
+
+    out_path.write_text("\n".join(blocks), encoding="utf-8")
+
+
+def _build_summary(cand_meta, base_meta, tc, hash_mb, jobs, book_label, elapsed_s, games, shard_label=None, suite_label=None):
+    wdl = Counter()
+    reasons = Counter()
+    totals = {
+        "cand": {"nodes": 0, "time_ms": 0.0, "search_ms": 0, "moves": 0},
+        "base": {"nodes": 0, "time_ms": 0.0, "search_ms": 0, "moves": 0},
+    }
+    timeouts = 0
+    by_idx = {}
+    for g in games:
+        wdl[g["score"]] += 1
+        reasons[g["reason"]] += 1
+        if g["timeout"]:
+            timeouts += 1
+        for role in ("cand", "base"):
+            for k in ("nodes", "time_ms", "search_ms", "moves"):
+                totals[role][k] += g["stats"][role][k]
+        key = g.get("opening_idx", g.get("opening", ""))
+        by_idx.setdefault(key, {})[g["cand_color"]] = g
+
+    penta = [0, 0, 0, 0, 0]
+    for pair in by_idx.values():
+        if "white" in pair and "black" in pair:
+            pair_pts = pair["white"]["points"] + pair["black"]["points"]
+            penta[int(round(pair_pts * 2))] += 1
+
+    ps = pentanomial_stats(penta)
+    cand_nps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["time_ms"] / 1000.0))
+    base_nps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["time_ms"] / 1000.0))
+    cand_snps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["search_ms"] / 1000.0))
+    base_snps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["search_ms"] / 1000.0))
+    summary = {
+        "candidate": cand_meta,
+        "baseline": base_meta,
+        "tc": tc,
+        "hash_mb": hash_mb,
+        "jobs": jobs,
+        "book": book_label,
+        "elapsed_s": round(elapsed_s, 2),
+        "wdl": {"W": wdl["W"], "D": wdl["D"], "L": wdl["L"]},
+        "reasons": dict(reasons),
+        "timeouts": timeouts,
+        "stats": ps,
+        "avg_nps_wall": {"cand": cand_nps, "base": base_nps},
+        "avg_nps_engine": {"cand": cand_snps, "base": base_snps},
+        "total_moves": {"cand": totals["cand"]["moves"], "base": totals["base"]["moves"]},
+    }
+    if suite_label:
+        summary["suite"] = suite_label
+    if shard_label:
+        summary["shard"] = shard_label
+    return summary, wdl, penta, ps, cand_nps, base_nps, timeouts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cand", type=Path, required=True)
-    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--cand", type=Path)
+    parser.add_argument("--base", type=Path)
     parser.add_argument("--tc", type=str, default="10+0.1")
     parser.add_argument("--pairs", type=int, default=50, help="Number of paired openings (2 games each)")
     parser.add_argument("--jobs", type=int, default=2)
@@ -279,21 +477,86 @@ def main():
     parser.add_argument("--overhead", type=int, default=50)
     parser.add_argument("--suite", choices=("legacy", "dev", "confirm", "time", "deep"), default="dev")
     parser.add_argument("--book", type=Path, help="JSON opening book from make_book.py (overrides --suite)")
+    parser.add_argument("--shard", type=str, help="1-indexed inclusive pair range, e.g. 1-88/128")
+    parser.add_argument("--merge", nargs="+", type=Path, help="Merge multiple shard JSON files")
+    parser.add_argument("--pgn", type=Path, help="Export games to PGN with eval/depth/clock comments")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
 
+    if args.merge:
+        by_key = {}
+        cand_meta = None
+        base_meta = None
+        tc = None
+        hash_mb = None
+        book_label = None
+        suite_label = None
+        total_elapsed = 0.0
+        for p in args.merge:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            s = data["summary"]
+            if cand_meta is None:
+                cand_meta = s["candidate"]
+                base_meta = s["baseline"]
+                tc = s["tc"]
+                hash_mb = s["hash_mb"]
+                book_label = s.get("book") or s.get("suite")
+                suite_label = s.get("suite")
+            else:
+                if s["tc"] != tc:
+                    print(f"WARNING: TC mismatch in {p}: {s['tc']} != {tc}", flush=True)
+                if s["candidate"]["sha256"] != cand_meta["sha256"]:
+                    print(f"WARNING: candidate sha256 mismatch in {p}", flush=True)
+                if s["baseline"]["sha256"] != base_meta["sha256"]:
+                    print(f"WARNING: baseline sha256 mismatch in {p}", flush=True)
+            total_elapsed += float(s.get("elapsed_s", 0.0))
+            for g in data["games"]:
+                k = (g.get("opening_idx", g.get("opening", "")), g["cand_color"])
+                by_key[k] = g
+        games = sorted(
+            by_key.values(),
+            key=lambda g: (g.get("opening_idx", 0), 0 if g["cand_color"] == "white" else 1),
+        )
+        summary, *_ = _build_summary(
+            cand_meta, base_meta, tc, hash_mb, 0, book_label, total_elapsed, games,
+            shard_label=f"merged({len(args.merge)})", suite_label=suite_label,
+        )
+        print(f"Merged {len(args.merge)} shard(s): {len(games)} games ({summary['stats'].get('pairs', 0)} complete pairs)", flush=True)
+        print("\n=== SUMMARY ===", flush=True)
+        print(json.dumps(summary, indent=2), flush=True)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps({"summary": summary, "games": games}, indent=2) + "\n", encoding="utf-8")
+            print(f"Saved merged report to {args.out}", flush=True)
+        if args.pgn:
+            write_pgn(games, args.pgn, Path(cand_meta["name"]).stem, Path(base_meta["name"]).stem, tc)
+            print(f"Saved merged PGN to {args.pgn}", flush=True)
+        return
+
+    if not args.cand or not args.base:
+        parser.error("--cand and --base are required unless using --merge")
+
     base_ms, inc_ms = parse_tc(args.tc)
     if args.book:
-        book_entries = json.loads(args.book.read_text())
+        book_entries = json.loads(args.book.read_text(encoding="utf-8"))
         all_openings = [e["moves"] if isinstance(e, dict) else str(e) for e in book_entries]
+        book_label = args.book.name
     else:
         all_openings = opening_set(args.suite)
+        book_label = args.suite
     openings = [all_openings[i % len(all_openings)] for i in range(args.pairs)]
+    lo, hi = parse_shard(args.shard, args.pairs)
+    assigned_indices = list(range(lo - 1, hi))
+    tasks = [(idx, color) for idx in assigned_indices for color in (0, 1)]
+    n_workers = min(args.jobs, len(tasks))
+
+    cand_meta = {"name": args.cand.name, "sha256": hashlib.sha256(args.cand.read_bytes()).hexdigest()}
+    base_meta = {"name": args.base.name, "sha256": hashlib.sha256(args.base.read_bytes()).hexdigest()}
 
     # Pre-spawn persistent engine pairs into a worker pool queue
     slot_queue = queue.Queue()
     slots = []
-    for _ in range(args.jobs):
+    for _ in range(n_workers):
         pair = (
             PersistentEngine(args.cand, threads=1, hash_mb=args.hash, overhead_ms=args.overhead),
             PersistentEngine(args.base, threads=1, hash_mb=args.hash, overhead_ms=args.overhead),
@@ -303,23 +566,32 @@ def main():
 
     print_lock = threading.Lock()
     print(
-        f"Starting {args.pairs} pairs ({2 * args.pairs} games): "
-        f"{args.cand.name} vs {args.base.name} | TC={args.tc} | Hash={args.hash}MB | Jobs={args.jobs} | "
-        f"Book={args.book.name if args.book else args.suite}",
+        f"Starting shard {lo}-{hi}/{args.pairs} ({len(assigned_indices)} pairs = {len(tasks)} games): "
+        f"{args.cand.name} vs {args.base.name} | TC={args.tc} | Hash={args.hash}MB | Jobs={n_workers} | "
+        f"Book={book_label}",
         flush=True,
     )
     t_start = perf_counter()
 
-    def run_pair(idx, opening):
+    def run_single(idx, color):
         cand_eng, base_eng = slot_queue.get()
         try:
-            g0 = play_game(cand_eng, base_eng, opening, 0, base_ms, inc_ms)
-            g1 = play_game(cand_eng, base_eng, opening, 1, base_ms, inc_ms)
-            return idx, g0, g1
+            g = play_game(
+                cand_eng,
+                base_eng,
+                openings[idx],
+                color,
+                base_ms,
+                inc_ms,
+                opening_idx=idx,
+                record_log=True,
+            )
+            return idx, color, g
         finally:
             slot_queue.put((cand_eng, base_eng))
 
     games = []
+    pair_buf = {}
     wdl = Counter()
     reasons = Counter()
     penta = [0, 0, 0, 0, 0]  # LL, LD, DD/WL, WD, WW
@@ -328,75 +600,78 @@ def main():
         "base": {"nodes": 0, "time_ms": 0.0, "search_ms": 0, "moves": 0},
     }
     timeouts = 0
+    done_pairs = 0
+    done_games = 0
 
     try:
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = [pool.submit(run_pair, i, op) for i, op in enumerate(openings)]
-            done_pairs = 0
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            futures = [pool.submit(run_single, idx, color) for idx, color in tasks]
             for fut in as_completed(futures):
-                idx, g0, g1 = fut.result()
-                done_pairs += 1
-                pair_pts = g0["points"] + g1["points"]
-                penta[int(round(pair_pts * 2))] += 1
-                for g in (g0, g1):
-                    games.append(g)
-                    wdl[g["score"]] += 1
-                    reasons[g["reason"]] += 1
-                    if g["timeout"]:
-                        timeouts += 1
-                    for role in ("cand", "base"):
-                        for k in ("nodes", "time_ms", "search_ms", "moves"):
-                            totals[role][k] += g["stats"][role][k]
-                ps = pentanomial_stats(penta)
-                elapsed = perf_counter() - t_start
-                cand_nps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["time_ms"] / 1000.0))
-                base_nps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["time_ms"] / 1000.0))
-                with print_lock:
-                    print(
-                        f"[{done_pairs:3d}/{args.pairs}] pair={idx+1:2d} ({g0['score']}{g1['score']}) "
-                        f"W/D/L={wdl['W']}/{wdl['D']}/{wdl['L']} "
-                        f"P={penta} Elo={ps['elo']:+.1f}+/-{ps['elo_err']:.1f} "
-                        f"LLR={ps['sprt_llr']:+.2f} "
-                        f"NPS={cand_nps//1000}k/{base_nps//1000}k "
-                        f"TO={timeouts} {elapsed:.1f}s",
-                        flush=True,
-                    )
+                idx, color, g = fut.result()
+                done_games += 1
+                games.append(g)
+                wdl[g["score"]] += 1
+                reasons[g["reason"]] += 1
+                if g["timeout"]:
+                    timeouts += 1
+                for role in ("cand", "base"):
+                    for k in ("nodes", "time_ms", "search_ms", "moves"):
+                        totals[role][k] += g["stats"][role][k]
+                pair_buf.setdefault(idx, {})[color] = g
+
+                if 0 in pair_buf[idx] and 1 in pair_buf[idx]:
+                    g0, g1 = pair_buf[idx][0], pair_buf[idx][1]
+                    done_pairs += 1
+                    pair_pts = g0["points"] + g1["points"]
+                    penta[int(round(pair_pts * 2))] += 1
+                    ps = pentanomial_stats(penta)
+                    elapsed = perf_counter() - t_start
+                    cand_nps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["time_ms"] / 1000.0))
+                    base_nps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["time_ms"] / 1000.0))
+                    with print_lock:
+                        print(
+                            f"[{done_pairs:3d}/{len(assigned_indices)} pairs | {done_games:3d}/{len(tasks)}g] "
+                            f"pair={idx+1:3d} ({g0['score']}{g1['score']}) "
+                            f"W/D/L={wdl['W']}/{wdl['D']}/{wdl['L']} "
+                            f"P={penta} Elo={ps['elo']:+.1f}+/-{ps['elo_err']:.1f} "
+                            f"LLR={ps['sprt_llr']:+.2f} "
+                            f"NPS={cand_nps//1000}k/{base_nps//1000}k "
+                            f"TO={timeouts} {elapsed:.1f}s",
+                            flush=True,
+                        )
+                    # Checkpoint after every completed pair
+                    if args.out:
+                        args.out.parent.mkdir(parents=True, exist_ok=True)
+                        ck_summary, *_ = _build_summary(
+                            cand_meta, base_meta, args.tc, args.hash, n_workers, book_label,
+                            elapsed, games, shard_label=f"{lo}-{hi}/{args.pairs}",
+                            suite_label=None if args.book else args.suite,
+                        )
+                        args.out.write_text(
+                            json.dumps({"summary": ck_summary, "games": games}, indent=2) + "\n",
+                            encoding="utf-8",
+                        )
     finally:
         for cand_eng, base_eng in slots:
             cand_eng.close()
             base_eng.close()
 
     total_elapsed = perf_counter() - t_start
-    ps = pentanomial_stats(penta)
-    cand_nps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["time_ms"] / 1000.0))
-    base_nps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["time_ms"] / 1000.0))
-    cand_snps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["search_ms"] / 1000.0))
-    base_snps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["search_ms"] / 1000.0))
-
-    summary = {
-        "candidate": {"name": args.cand.name, "sha256": hashlib.sha256(args.cand.read_bytes()).hexdigest()},
-        "baseline": {"name": args.base.name, "sha256": hashlib.sha256(args.base.read_bytes()).hexdigest()},
-        "tc": args.tc,
-        "hash_mb": args.hash,
-        "jobs": args.jobs,
-        "suite": args.suite,
-        "elapsed_s": round(total_elapsed, 2),
-        "wdl": {"W": wdl["W"], "D": wdl["D"], "L": wdl["L"]},
-        "reasons": dict(reasons),
-        "timeouts": timeouts,
-        "stats": ps,
-        "avg_nps_wall": {"cand": cand_nps, "base": base_nps},
-        "avg_nps_engine": {"cand": cand_snps, "base": base_snps},
-        "total_moves": {"cand": totals["cand"]["moves"], "base": totals["base"]["moves"]},
-    }
+    summary, *_ = _build_summary(
+        cand_meta, base_meta, args.tc, args.hash, n_workers, book_label,
+        total_elapsed, games, shard_label=f"{lo}-{hi}/{args.pairs}",
+        suite_label=None if args.book else args.suite,
+    )
     print("\n=== SUMMARY ===", flush=True)
     print(json.dumps(summary, indent=2), flush=True)
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"summary": summary, "games": games}
-        args.out.write_text(json.dumps(payload, indent=2) + "\n")
+        args.out.write_text(json.dumps({"summary": summary, "games": games}, indent=2) + "\n", encoding="utf-8")
         print(f"Saved report to {args.out}", flush=True)
+    if args.pgn:
+        write_pgn(games, args.pgn, args.cand.stem, args.base.stem, args.tc)
+        print(f"Saved PGN to {args.pgn}", flush=True)
 
 
 if __name__ == "__main__":

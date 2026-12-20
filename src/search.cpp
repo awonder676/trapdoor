@@ -1272,6 +1272,15 @@ moves_loop:  // When in check, search starts from here
     // at a depth equal or greater than the current depth, and the result of this search was a fail low.
     bool likelyFailLow = PvNode && ttMove && (tte->bound() & BOUND_UPPER) && tte->depth() >= depth;
 
+#ifdef TDC_SAC_SEARCH
+    const Bitboard enemyKingExits =
+      (left && left <= 6 && (TrapdoorRim & pos.square<KING>(~us)))
+        ? (attacks_bb<KING>(pos.square<KING>(~us)) & ~TrapdoorRim)
+        : Bitboard(0);
+    const Bitboard promoZoneUs =
+      (!left && pos.trapdoor()) ? pos.promotion_zone(us) : Bitboard(0);
+#endif
+
     // Step 12. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = mp.next_move(moveCountPruning)) != MOVE_NONE)
@@ -1314,16 +1323,39 @@ moves_loop:  // When in check, search starts from here
         // A checking sacrifice can force the enemy king onto the falling rim.
         const bool lure = left >= 3 && left <= 5 && givesCheck && (TrapdoorRim & to_sq(move));
 
+#ifdef TDC_SAC_SEARCH
+        // Doomed rim piece sacrificing itself for an interior piece/pawn (or any capture near drop)
+        const bool rimDesperado =
+          left && left <= 6 && captureOrPromotion && (TrapdoorRim & from_sq(move))
+          && (left <= 4 || !(TrapdoorRim & to_sq(move)));
+        // Enemy king still on rim: any check (interior or rim) or move landing on an interior exit square
+        const bool kingTrap =
+          enemyKingExits && (givesCheck || (enemyKingExits & to_sq(move)));
+        // Post-drop quiet pawn push into immediate free-promotion zone (NORMAL move, not PROMOTION)
+        const bool promoPush =
+          promoZoneUs && type_of(movedPiece) == PAWN && (promoZoneUs & to_sq(move));
+        const bool trapSpecial = rescue || lure || kingTrap || promoPush;
+
+        if (!PvNode && dropping && depth <= 4 && !rescue && !kingTrap && !rimDesperado && !givesCheck
+            && !captureOrPromotion && !ss->inCheck && moveCount > 5
+            && bestValue > VALUE_TB_LOSS_IN_MAX_PLY)
+            continue;
+#else
         if (!PvNode && dropping && depth <= 4 && !rescue && !givesCheck
             && !captureOrPromotion && !ss->inCheck && moveCount > 5
             && bestValue > VALUE_TB_LOSS_IN_MAX_PLY)
             continue;
+#endif
 
         // Calculate new depth for this move
         newDepth = depth - 1;
 
         // Step 13. Pruning at shallow depth (~200 Elo)
+#ifdef TDC_SAC_SEARCH
+        if (!rootNode && !threeMan && !dropping && !trapSpecial
+#else
         if (!rootNode && !threeMan && !dropping && !rescue && !lure
+#endif
             && (pos.non_pawn_material(us) || pos.count<ALL_PIECES>(us) == pos.count<PAWN>(us))
             && bestValue > VALUE_TB_LOSS_IN_MAX_PLY)
         {
@@ -1346,8 +1378,14 @@ moves_loop:  // When in check, search starts from here
                     continue;
 
                 // SEE based pruning
+#ifdef TDC_SAC_SEARCH
+                if (!rimDesperado
+                    && !pos.see_ge(move,
+                                   Value(-218 - 120 * pos.captures_to_hand()) * depth))  // (~25 Elo)
+#else
                 if (!pos.see_ge(move,
                                 Value(-218 - 120 * pos.captures_to_hand()) * depth))  // (~25 Elo)
+#endif
                     continue;
             }
             else
@@ -1474,8 +1512,13 @@ moves_loop:  // When in check, search starts from here
             && (!PvNode || ss->ply > 1 || thisThread->id() % 4 != 3))
         {
             Depth r = reduction(improving, depth, moveCount);
+#ifdef TDC_SAC_SEARCH
+            if (trapSpecial || (rimDesperado && left <= 4))
+                r--;
+#else
             if (rescue || lure)
                 r--;
+#endif
 
             if (PvNode)
                 r--;
@@ -1531,6 +1574,12 @@ moves_loop:  // When in check, search starts from here
             // to be searched deeper than the first move, unless ttMove was extended by 2.
             Depth d = std::clamp(newDepth - r, 1,
                                  newDepth + (r < -1 && moveCount <= 5 && !doubleExtension));
+
+#ifdef TDC_SAC_SEARCH
+            if (left && left <= 6 && newDepth >= left && d < left
+                && (trapSpecial || rimDesperado || captureOrPromotion || givesCheck))
+                d = Depth(left);
+#endif
 
             value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
 
