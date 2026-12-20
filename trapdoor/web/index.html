@@ -211,6 +211,14 @@
  </form>
 </dialog>
 <dialog id="promote"><h2>Promote to</h2><div></div></dialog>
+<div id="ctxMenu" class="ctx-menu" hidden role="menu">
+ <button type="button" data-ctx="promoteOne" role="menuitem">↑ Promote variation</button>
+ <button type="button" data-ctx="makeMain" role="menuitem">⇑ Make main line</button>
+ <button type="button" data-ctx="deleteLine" class="danger" role="menuitem">✕ Delete variation</button>
+ <button type="button" data-ctx="deleteAfter" class="danger" role="menuitem">✂ Delete moves after <kbd>]</kbd></button>
+ <div class="ctx-sep"></div>
+ <button type="button" data-ctx="comment" role="menuitem">💬 Add / edit comment <kbd>C</kbd></button>
+</div>
 <div id="toast" role="status"></div>
 </body>
 </html>

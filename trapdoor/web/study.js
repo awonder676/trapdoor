@@ -96,6 +96,14 @@ class Study {
     return keep.map(n=>n.move);
   }
 
+  deleteAfter(index) {
+    const node=index>0 ? this.line[index-1] : this.root;
+    if (!node || !node.children.length) return false;
+    node.children=[];
+    this.select(this.line.slice(0,index));
+    return true;
+  }
+
   static free(move) {
     return move && move.slice(0,2)===move.slice(2,4);
   }

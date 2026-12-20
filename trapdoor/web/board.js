@@ -259,6 +259,10 @@ function drawHistory() {
       }
       if (active===node) btn.setAttribute('aria-current','step');
       btn.onclick=()=>loadGame(state.start,path,{action:'extend'});
+      btn.oncontextmenu=e=>{
+        e.preventDefault();
+        openMoveMenu(e.clientX, e.clientY, path);
+      };
       container.append(btn, ' ');
       if (node.comment) {
         const cm=document.createElement('span');
@@ -692,6 +696,49 @@ $('makeMain').onclick=()=>{
   drawHistory();
   toast('Variation promoted to the main line');
 };
+function deleteAfterCursor() {
+  if (!study.deleteAfter(cursor())) {toast('No moves after current position'); return;}
+  saveStudy();
+  drawHistory();
+  toast('Deleted moves after current move');
+}
+let ctxPath=null;
+function closeMoveMenu() {
+  $('ctxMenu').hidden=true;
+  ctxPath=null;
+}
+async function openMoveMenu(x, y, path) {
+  await loadGame(state.start, path, {action:'extend'});
+  ctxPath=path;
+  const menu=$('ctxMenu');
+  const inVar=study.isVariation(cursor());
+  const hasAfter=Boolean(activeNode()?.children?.length);
+  menu.querySelector('[data-ctx="promoteOne"]').disabled=!inVar;
+  menu.querySelector('[data-ctx="makeMain"]').disabled=!inVar;
+  menu.querySelector('[data-ctx="deleteLine"]').disabled=!cursor();
+  menu.querySelector('[data-ctx="deleteLine"]').textContent=inVar?'✕ Delete variation':'✕ Delete from here';
+  menu.querySelector('[data-ctx="deleteAfter"]').disabled=!hasAfter;
+  menu.hidden=false;
+  const mw=menu.offsetWidth||220, mh=menu.offsetHeight||180;
+  menu.style.left=Math.min(x, window.innerWidth-mw-8)+'px';
+  menu.style.top=Math.min(y, window.innerHeight-mh-8)+'px';
+}
+$('ctxMenu').addEventListener('click',e=>{
+  const btn=e.target.closest('button[data-ctx]');
+  if (!btn || btn.disabled) return;
+  const action=btn.dataset.ctx;
+  closeMoveMenu();
+  if (action==='promoteOne') $('promoteVar').click();
+  else if (action==='makeMain') $('makeMain').click();
+  else if (action==='deleteLine') $('deleteLine').click();
+  else if (action==='deleteAfter') deleteAfterCursor();
+  else if (action==='comment' && activeNode()) $('commentInput').focus();
+});
+document.addEventListener('pointerdown',e=>{
+  if (!$('ctxMenu').hidden && !e.target.closest('#ctxMenu')) closeMoveMenu();
+});
+window.addEventListener('blur',closeMoveMenu);
+
 $('deleteLine').onclick=()=>{
   const inVar=study.isVariation(cursor());
   const nextMoves=study.deleteLine(cursor());
@@ -731,7 +778,8 @@ document.addEventListener('keydown',e=>{
   const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
   if (key) {e.preventDefault();$(key).click();}
   if (e.key==='c' && activeNode()) {e.preventDefault(); $('commentInput').focus();}
-  if (e.key==='Escape') {selected=null;markSelection();}
+  if (e.key===']') {e.preventDefault(); deleteAfterCursor();}
+  if (e.key==='Escape') {closeMoveMenu(); selected=null; markSelection();}
 });
 // Layout: the board width is set by dragging the divider; the move list takes the rest.
 const wide=()=>window.innerWidth>960;
