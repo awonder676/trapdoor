@@ -17,7 +17,7 @@ SRCS=(
 CXXFLAGS=(
     -std=c++17 -O3 -march=native -DNDEBUG
     -DIS_64BIT -DUSE_POPCNT -DUSE_PREFETCH
-    -DNNUE_EMBEDDING_OFF -DTDC_TIMEMAN -DTDC_PREDROP_NMP
+    -DNNUE_EMBEDDING_OFF -DTDC_TIMEMAN -DTDC_PREDROP_NMP -DTDC_FAST_CONSTEXPR -flto=auto
     -fno-exceptions -Wall -Wextra -Wcast-qual -Isrc
 )
 
@@ -40,6 +40,6 @@ for pid in "${pids[@]}"; do
     wait "$pid"
 done
 
-g++ -O3 -march=native "${OBJS[@]}" -pthread -o "$OUT"
+g++ -O3 -march=native -flto=auto "${OBJS[@]}" -pthread -o "$OUT"
 rm -rf "$OBJDIR"
 echo "Built $OUT ($(du -h "$OUT" | cut -f1))"

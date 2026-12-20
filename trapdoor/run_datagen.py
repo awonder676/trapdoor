@@ -299,7 +299,7 @@ def main():
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--positions", type=int, default=1000000)
     parser.add_argument("--nodes", type=int, default=5000)
-    parser.add_argument("--hash", type=int, default=16)
+    parser.add_argument("--hash", type=int, default=1)
     parser.add_argument("--randplies", type=int, default=6)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--mode", choices=("predrop", "both", "postdrop"), default="both")

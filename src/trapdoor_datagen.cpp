@@ -107,7 +107,7 @@ void run_datagen(std::istringstream& is) {
     uint64_t    targetPositions = 100000;
     int64_t     nodesPerMove    = 5000;
     uint64_t    seed            = 1;
-    int         hashMb          = 16;
+    int         hashMb          = 1;
     int         randPlies       = 6;
     std::string mode            = "both";
 
@@ -165,8 +165,14 @@ void run_datagen(std::istringstream& is) {
     gameMoves.reserve(256);
     buf.reserve(96);
 
+    // Clear TT & histories once upfront; reuse TT via new_search() between games to avoid memset thrashing.
+    Search::clear();
+
     while (written < targetPositions) {
-        Search::clear();
+        if (games > 0 && games % 64 == 0)
+            Search::clear();
+        else
+            TT.new_search();
         gameMoves.clear();
         buf.clear();
 
@@ -218,12 +224,18 @@ void run_datagen(std::istringstream& is) {
         int     winStreakW   = 0, winStreakB = 0;
         int     drawStreak   = 0;
         int     preSamples   = 0, postSamples = 0;
+        bool    seenDrop     = false;
 
         while (plies < 240) {
             if (check_terminal(pos, finalWdl)) {
                 decided = true;
                 break;
             }
+
+            const int left = pos.plies_to_drop();
+            const bool firstPostDrop = (!seenDrop && left == 0);
+            if (firstPostDrop)
+                seenDrop = true;
 
             // Replay fresh StateListPtr for start_thinking (it takes ownership of searchStates)
             StateListPtr searchStates(new std::deque<StateInfo>(1));
@@ -235,7 +247,9 @@ void run_datagen(std::istringstream& is) {
             }
 
             Search::LimitsType limits;
-            limits.nodes     = nodesPerMove;
+            limits.nodes = (mode == "predrop" && firstPostDrop)
+                             ? std::max<int64_t>(nodesPerMove * 2, 10000)
+                             : nodesPerMove;
             limits.startTime = now();
 
             Threads.start_thinking(searchPos, searchStates, limits);
@@ -250,7 +264,6 @@ void run_datagen(std::istringstream& is) {
             Value bestValue = Threads.main()->rootMoves[0].score;
             int   cpStm     = value_to_cp(bestValue);
             int   cpWhite   = (pos.side_to_move() == WHITE) ? cpStm : -cpStm;
-            int   left      = pos.plies_to_drop();
 
             // Discard wildly lopsided random openings immediately
             if (firstSearch) {
@@ -288,16 +301,35 @@ void run_datagen(std::istringstream& is) {
                     decided  = true;
                     break;
                 }
-                if (cpWhite >= 500) { ++winStreakW; winStreakB = 0; drawStreak = 0; }
-                else if (cpWhite <= -500) { ++winStreakB; winStreakW = 0; drawStreak = 0; }
-                else {
-                    winStreakW = winStreakB = 0;
-                    if (plies >= 44 && std::abs(cpWhite) <= 15) ++drawStreak;
-                    else drawStreak = 0;
+                if (mode == "predrop") {
+                    // First post-drop eval >= 350cp wins >98% of the time in Trapdoor.
+                    if (firstPostDrop && std::abs(cpWhite) >= 350) {
+                        finalWdl = (cpWhite > 0) ? 2 : 0;
+                        decided  = true;
+                        break;
+                    }
+                    if (cpWhite >= 400) { ++winStreakW; winStreakB = 0; drawStreak = 0; }
+                    else if (cpWhite <= -400) { ++winStreakB; winStreakW = 0; drawStreak = 0; }
+                    else {
+                        winStreakW = winStreakB = 0;
+                        if (plies >= 38 && std::abs(cpWhite) <= 20) ++drawStreak;
+                        else drawStreak = 0;
+                    }
+                    if (winStreakW >= 2) { finalWdl = 2; decided = true; break; }
+                    if (winStreakB >= 2) { finalWdl = 0; decided = true; break; }
+                    if (drawStreak >= 6) { finalWdl = 1; decided = true; break; }
+                } else {
+                    if (cpWhite >= 500) { ++winStreakW; winStreakB = 0; drawStreak = 0; }
+                    else if (cpWhite <= -500) { ++winStreakB; winStreakW = 0; drawStreak = 0; }
+                    else {
+                        winStreakW = winStreakB = 0;
+                        if (plies >= 44 && std::abs(cpWhite) <= 15) ++drawStreak;
+                        else drawStreak = 0;
+                    }
+                    if (winStreakW >= 4) { finalWdl = 2; decided = true; break; }
+                    if (winStreakB >= 4) { finalWdl = 0; decided = true; break; }
+                    if (drawStreak >= 8) { finalWdl = 1; decided = true; break; }
                 }
-                if (winStreakW >= 4) { finalWdl = 2; decided = true; break; }
-                if (winStreakB >= 4) { finalWdl = 0; decided = true; break; }
-                if (drawStreak >= 8) { finalWdl = 1; decided = true; break; }
             }
 
             bool isFreePromo = pos.free_promotions() && type_of(bestMove) == PROMOTION && from_sq(bestMove) == to_sq(bestMove);
@@ -344,7 +376,7 @@ void run_datagen(std::istringstream& is) {
         else if (finalWdl == 0) ++winsB;
         else ++draws;
 
-        if (games % 100 == 0 || written >= targetPositions) {
+        if (games % 25 == 0 || written >= targetPositions) {
             std::fflush(fp);
             double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             uint64_t rate = elapsed > 0.001 ? uint64_t(double(written) / elapsed) : 0;
