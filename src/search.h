@@ -101,6 +101,7 @@ struct LimitsType {
 };
 
 extern LimitsType Limits;
+extern bool       Silent;
 
 void init();
 void clear();

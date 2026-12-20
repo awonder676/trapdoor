@@ -42,6 +42,7 @@ namespace Stockfish {
 namespace Search {
 
 LimitsType Limits;
+bool       Silent = false;
 }
 
 namespace Tablebases {
@@ -217,7 +218,8 @@ void MainThread::search() {
     Time.init(rootPos, Limits, us, rootPos.game_ply());
     TT.new_search();
 
-    Eval::NNUE::verify();
+    if (!Search::Silent)
+        Eval::NNUE::verify();
 
     if (rootMoves.empty() || (CurrentProtocol == XBOARD && rootPos.is_optional_game_end()))
     {
@@ -238,7 +240,7 @@ void MainThread::search() {
                                 : "0-1 {Black wins}")
                           << sync_endl;
         }
-        else
+        else if (!Search::Silent)
             sync_cout << "info depth 0 score " << UCI::value(result) << sync_endl;
     }
     else
@@ -286,7 +288,7 @@ void MainThread::search() {
     bestPreviousScore = bestThread->rootMoves[0].score;
 
     // Send again PV info if we have a new best thread
-    if (bestThread != this)
+    if (!Search::Silent && bestThread != this)
         sync_cout << UCI::pv(bestThread->rootPos, bestThread->completedDepth, -VALUE_INFINITE,
                              VALUE_INFINITE)
                   << sync_endl;
@@ -335,13 +337,16 @@ void MainThread::search() {
         return;
     }
 
-    sync_cout << "bestmove " << UCI::move(rootPos, bestThread->rootMoves[0].pv[0]);
+    if (!Search::Silent)
+    {
+        sync_cout << "bestmove " << UCI::move(rootPos, bestThread->rootMoves[0].pv[0]);
 
-    if (!rootPos.free_promotions() && (bestThread->rootMoves[0].pv.size() > 1
-        || bestThread->rootMoves[0].extract_ponder_from_tt(rootPos)))
-        std::cout << " ponder " << UCI::move(rootPos, bestThread->rootMoves[0].pv[1]);
+        if (!rootPos.free_promotions() && (bestThread->rootMoves[0].pv.size() > 1
+            || bestThread->rootMoves[0].extract_ponder_from_tt(rootPos)))
+            std::cout << " ponder " << UCI::move(rootPos, bestThread->rootMoves[0].pv[1]);
 
-    std::cout << sync_endl;
+        std::cout << sync_endl;
+    }
 }
 
 
@@ -496,7 +501,7 @@ void Thread::search() {
 
                 // When failing high/low give some update (without cluttering
                 // the UI) before a re-search.
-                if (mainThread && multiPV == 1 && (bestValue <= alpha || bestValue >= beta)
+                if (!Search::Silent && mainThread && multiPV == 1 && (bestValue <= alpha || bestValue >= beta)
                     && Time.elapsed() > 3000)
                     sync_cout << UCI::pv(rootPos, rootDepth, alpha, beta) << sync_endl;
 
@@ -527,7 +532,7 @@ void Thread::search() {
             // Sort the PV lines searched so far and update the GUI
             std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
 
-            if (mainThread && (Threads.stop || pvIdx + 1 == multiPV || Time.elapsed() > 3000))
+            if (!Search::Silent && mainThread && (Threads.stop || pvIdx + 1 == multiPV || Time.elapsed() > 3000))
                 sync_cout << UCI::pv(rootPos, rootDepth, alpha, beta) << sync_endl;
         }
 
@@ -1317,7 +1322,7 @@ moves_loop:  // When in check, search starts from here
 
         ss->moveCount = ++moveCount;
 
-        if (rootNode && thisThread == Threads.main() && Time.elapsed() > 3000
+        if (!Search::Silent && rootNode && thisThread == Threads.main() && Time.elapsed() > 3000
             && is_uci_dialect(CurrentProtocol))
             sync_cout << "info depth " << depth << " currmove " << UCI::move(pos, move)
                       << " currmovenumber " << moveCount + thisThread->pvIdx << sync_endl;

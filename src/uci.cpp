@@ -31,6 +31,7 @@
 #include "search.h"
 #include "thread.h"
 #include "timeman.h"
+#include "trapdoor_datagen.h"
 #include "tt.h"
 #include "uci.h"
 #include "xboard.h"
@@ -465,6 +466,8 @@ void UCI::loop(int argc, char* argv[]) {
             sync_cout << pos << sync_endl;
         else if (token == "trapstate" && pos.trapdoor())
             trapstate(pos);
+        else if (token == "datagen")
+            TrapdoorDatagen::run_datagen(is);
         else if (token == "eval")
             trace_eval(pos);
         else if (token == "compiler")
