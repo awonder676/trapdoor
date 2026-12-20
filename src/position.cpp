@@ -2071,6 +2071,14 @@ void Position::do_null_move(StateInfo& newSt) {
         st->key ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
 
     st->key ^= Zobrist::side;
+#ifdef TDC_PREDROP_NMP
+    if (int left = plies_to_drop())
+    {
+        assert(left > 1);
+        st->key ^= Zobrist::trapdoor[left] ^ Zobrist::trapdoor[left - 1];
+        ++gamePly;
+    }
+#endif
     prefetch(TT.first_entry(key()));
 
     ++st->rule50;
@@ -2092,6 +2100,10 @@ void Position::undo_null_move() {
 
     assert(!checkers());
 
+#ifdef TDC_PREDROP_NMP
+    if (plies_to_drop())
+        --gamePly;
+#endif
     st         = st->previous;
     sideToMove = ~sideToMove;
 }

@@ -1008,7 +1008,11 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     else
     {
         // In case of null move search use previous static eval with a different sign
+#ifdef TDC_PREDROP_NMP
+        if ((ss - 1)->currentMove != MOVE_NULL || left)
+#else
         if ((ss - 1)->currentMove != MOVE_NULL)
+#endif
         {
             rawEval = evaluate(pos);
             tte->save(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_NONE, MOVE_NONE, rawEval);
@@ -1057,7 +1061,11 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     {
         // In case of null move search use previous static eval with a different sign
         // and addition of two tempos
+#ifdef TDC_PREDROP_NMP
+        if ((ss - 1)->currentMove != MOVE_NULL || left)
+#else
         if ((ss - 1)->currentMove != MOVE_NULL)
+#endif
             ss->staticEval = eval = evaluate(pos);
         else
             ss->staticEval = eval = -(ss - 1)->staticEval;
@@ -1109,7 +1117,11 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
 
     // Step 8. Null move search with verification search (~40 Elo)
     // A search pass would change which player gets the last move before the drop.
+#ifdef TDC_PREDROP_NMP
+    if ((!left || left >= 6) && !pos.trapdoor_king_target() && !PvNode && (ss - 1)->currentMove != MOVE_NULL
+#else
     if (!left && !pos.trapdoor_king_target() && !PvNode && (ss - 1)->currentMove != MOVE_NULL
+#endif
         && (ss - 1)->statScore < 23767 && eval >= beta
         && eval >= ss->staticEval
         && ss->staticEval

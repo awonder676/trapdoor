@@ -96,6 +96,26 @@ void TimeManagement::init(const Position& pos, Search::LimitsType& limits, Color
         optScale = std::min(0.0084 + std::pow(ply + 3.0, 0.5) * 0.0042,
                             0.2 * limits.time[us] / double(timeLeft));
         maxScale = std::min(7.0, 4.0 + ply / 12.0);
+#ifdef TDC_TIMEMAN
+        if (pos.trapdoor())
+        {
+            int left = pos.plies_to_drop();
+            if (left > 0)
+            {
+                // Front-load time into Moves 1-12 (where ~85% of games are decided),
+                // peaking ~2.4x around moves 6-11 while capping to protect post-drop clock.
+                double p     = std::clamp(double(ply) / 24.0, 0.0, 1.0);
+                double boost = 1.50 + 0.90 * std::sin(p * 3.14159265358979323846);
+                optScale     = std::min(optScale * boost, 0.14 * limits.time[us] / double(timeLeft));
+                maxScale     = std::min(6.0, 3.5 + ply / 10.0);
+            }
+            else
+            {
+                // Post-drop 6x6: slightly tighter optimum so remaining clock stretches comfortably.
+                optScale *= 0.78;
+            }
+        }
+#endif
     }
 
     // x moves in y seconds (+ z increment)
