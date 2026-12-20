@@ -151,7 +151,7 @@ def inspect_shards(target):
 
 
 def run_workers(args):
-    engine = Path(args.engine)
+    engine = Path(args.engine).resolve()
     if not engine.exists():
         print(f"ERROR: engine binary not found: {engine}")
         return 1
@@ -302,7 +302,7 @@ def main():
     parser.add_argument("--hash", type=int, default=1)
     parser.add_argument("--randplies", type=int, default=6)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--mode", choices=("predrop", "both", "postdrop"), default="both")
+    parser.add_argument("--mode", choices=("predrop", "early", "both", "postdrop"), default="both")
     parser.add_argument("--out", type=Path, default=Path("shards"))
     args = parser.parse_args()
 

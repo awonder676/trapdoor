@@ -126,8 +126,8 @@ void run_datagen(std::istringstream& is) {
         sync_cout << "datagen error: missing 'out <path>'" << sync_endl;
         return;
     }
-    if (mode != "predrop" && mode != "both" && mode != "postdrop") {
-        sync_cout << "datagen error: mode must be predrop, both, or postdrop" << sync_endl;
+    if (mode != "predrop" && mode != "early" && mode != "both" && mode != "postdrop") {
+        sync_cout << "datagen error: mode must be predrop, early, both, or postdrop" << sync_endl;
         return;
     }
 
@@ -169,7 +169,7 @@ void run_datagen(std::istringstream& is) {
     Search::clear();
 
     while (written < targetPositions) {
-        if (games > 0 && games % 64 == 0)
+        if (games > 0 && games % 256 == 0)
             Search::clear();
         else
             TT.new_search();
@@ -247,9 +247,7 @@ void run_datagen(std::istringstream& is) {
             }
 
             Search::LimitsType limits;
-            limits.nodes = (mode == "predrop" && firstPostDrop)
-                             ? std::max<int64_t>(nodesPerMove * 2, 10000)
-                             : nodesPerMove;
+            limits.nodes     = nodesPerMove;
             limits.startTime = now();
 
             Threads.start_thinking(searchPos, searchStates, limits);
@@ -278,6 +276,7 @@ void run_datagen(std::istringstream& is) {
             bool quiet = !pos.checkers() && !pos.capture_or_promotion(bestMove) && !pos.free_promotions();
             if (quiet && std::abs(cpWhite) < 3000) {
                 bool keep = (mode == "both" && plies <= 80)
+                         || (mode == "early" && plies <= 40)
                          || (mode == "predrop" && left > 0)
                          || (mode == "postdrop" && left == 0 && plies <= 80);
                 if (keep) {
@@ -301,9 +300,9 @@ void run_datagen(std::istringstream& is) {
                     decided  = true;
                     break;
                 }
-                if (mode == "predrop") {
-                    // First post-drop eval >= 350cp wins >98% of the time in Trapdoor.
-                    if (firstPostDrop && std::abs(cpWhite) >= 350) {
+                if (mode == "predrop" || mode == "early") {
+                    // First post-drop eval >= 300cp converts ~100% of the time in Trapdoor.
+                    if (firstPostDrop && std::abs(cpWhite) >= 300) {
                         finalWdl = (cpWhite > 0) ? 2 : 0;
                         decided  = true;
                         break;
