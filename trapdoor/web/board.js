@@ -9,7 +9,7 @@ const files = 'abcdefgh';
 const storage = 'trapdoor-study-v1';
 let state, study=new Study(), selected, pieces={}, flipped=false, drag, paused=false;
 let currentRequest, searchRequest, explorerRequest, best, lineCount=3, toastTimer, busy=false;
-let lastSeconds='3', activeTab='moves';
+let lastSeconds='3', activeTab='moves', currentStudyName='';
 const layoutKey='trapdoor-layout-v1', engineKey='trapdoor-engine-v1';
 const readJSON=key=>{try {return JSON.parse(localStorage.getItem(key))||{};} catch {return {};}};
 const writeJSON=(key,value)=>{try {localStorage.setItem(key,JSON.stringify(value));} catch {}};
@@ -665,17 +665,151 @@ function renderExplorer(data) {
 function setTab(tab) {
   activeTab = tab;
   const isMoves = tab === 'moves';
+  const isStudies = tab === 'studies';
+  const isDb = tab === 'db';
   $('tabMoves').classList.toggle('active', isMoves);
   $('tabMoves').setAttribute('aria-selected', String(isMoves));
-  $('tabDb').classList.toggle('active', !isMoves);
-  $('tabDb').setAttribute('aria-selected', String(!isMoves));
+  $('tabStudies').classList.toggle('active', isStudies);
+  $('tabStudies').setAttribute('aria-selected', String(isStudies));
+  $('tabDb').classList.toggle('active', isDb);
+  $('tabDb').setAttribute('aria-selected', String(isDb));
   $('history').hidden = !isMoves;
   $('moveTools').hidden = !isMoves;
   $('annoBar').hidden = !isMoves;
-  $('explorer').hidden = isMoves;
+  $('studiesPane').hidden = !isStudies;
+  $('explorer').hidden = !isDb;
 }
 $('tabMoves').onclick = () => setTab('moves');
+$('tabStudies').onclick = () => { setTab('studies'); loadStudies(); };
 $('tabDb').onclick = () => { setTab('db'); loadExplorer(); };
+
+function suggestStudyName() {
+  if (currentStudyName) return currentStudyName;
+  const firstMoves = study.line.slice(0, 4).map(n => n.san).join(' ');
+  return firstMoves || 'Trapdoor Study';
+}
+function openSaveStudy() {
+  $('studyNameInput').value = suggestStudyName();
+  $('saveStudyDialog').showModal();
+  $('studyNameInput').select();
+}
+$('saveStudyBtn').onclick = openSaveStudy;
+$('saveStudyForm').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('studyNameInput').value.trim();
+  if (!name) return;
+  try {
+    const pgn = study.notation(state.start ? ply(state.start) : 0);
+    const res = await post('/studies/save', {
+      name,
+      fen: state.start,
+      root: study.root,
+      moves: study.line.map(n => n.move),
+      index: cursor(),
+      pgn,
+    });
+    const data = await res.json();
+    if (data.error) throw Error(data.error);
+    currentStudyName = data.name;
+    $('saveStudyDialog').close();
+    renderStudies(data.studies || []);
+    toast('Saved "' + data.name + '" (.pgn + study)');
+  } catch (err) {
+    toast(err.message || 'Could not save study');
+  }
+};
+async function loadStudies() {
+  try {
+    const r = await fetch('/studies');
+    if (!r.ok) return;
+    const data = await r.json();
+    renderStudies(data.studies || []);
+  } catch {}
+}
+function downloadPgn(name, pgn) {
+  const text = '[Event "' + name + '"]\n[Variant "Trapdoor"]\n\n' + (pgn || '*') + ' *\n';
+  const blob = new Blob([text], {type: 'application/x-chess-pgn'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name.replace(/[^A-Za-z0-9._ -]+/g, '').trim().replace(/\s+/g, '_') + '.pgn';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function renderStudies(list) {
+  $('studyCount').textContent = list.length ? String(list.length) : '';
+  const el = $('studiesPane');
+  el.replaceChildren();
+  const top = document.createElement('div');
+  top.className = 'studies-top';
+  const info = document.createElement('span');
+  info.textContent = list.length + ' saved stud' + (list.length === 1 ? 'y' : 'ies') + ' (studies/*.pgn)';
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'primary';
+  addBtn.style.minHeight = '26px';
+  addBtn.style.padding = '3px 10px';
+  addBtn.style.fontSize = '12px';
+  addBtn.textContent = '+ Save current';
+  addBtn.onclick = openSaveStudy;
+  top.append(info, addBtn);
+  el.append(top);
+  if (!list.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No saved studies yet. Click "Save" (or Ctrl+S) to save lines like "e4 e5" or "d4 d5" as PGN files.';
+    el.append(empty);
+    return;
+  }
+  for (const s of list) {
+    const row = document.createElement('div');
+    row.className = 'study-item';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'study-open';
+    const title = document.createElement('span');
+    title.className = 'study-title';
+    title.textContent = s.name;
+    const prev = document.createElement('span');
+    prev.className = 'study-preview';
+    prev.textContent = s.pgn || '(empty)';
+    open.append(title, prev);
+    open.onclick = async () => {
+      try {
+        const res = await post('/studies/load', {id: s.id});
+        const data = await res.json();
+        if (data.error) throw Error(data.error);
+        currentStudyName = data.name || s.name;
+        setTab('moves');
+        await loadGame(data.fen || '', data.moves || [], {index: data.index ?? (data.moves || []).length, root: data.root});
+        toast('Loaded "' + currentStudyName + '"');
+      } catch (err) { toast(err.message || 'Could not load study'); }
+    };
+    const acts = document.createElement('div');
+    acts.className = 'study-actions';
+    const dl = document.createElement('button');
+    dl.type = 'button';
+    dl.textContent = '.pgn';
+    dl.title = 'Download PGN file';
+    dl.onclick = () => downloadPgn(s.name, s.pgn);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.textContent = '✕';
+    del.title = 'Delete study';
+    del.onclick = async () => {
+      try {
+        const res = await post('/studies/delete', {id: s.id});
+        const data = await res.json();
+        if (data.error) throw Error(data.error);
+        renderStudies(data.studies || []);
+        toast('Deleted "' + s.name + '"');
+      } catch (err) { toast(err.message || 'Could not delete study'); }
+    };
+    acts.append(dl, del);
+    row.append(open, acts);
+    el.append(row);
+  }
+}
 
 $('first').onclick=()=>go(0);
 $('prev').onclick=()=>go(cursor()-1);
@@ -773,8 +907,13 @@ $('importForm').onsubmit=async e=>{
   } catch (error) { $('issue').textContent=error.message; }
 };
 document.addEventListener('keydown',e=>{
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='s') {
+    e.preventDefault();
+    if (state) openSaveStudy();
+    return;
+  }
   if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.target.tagName==='INPUT'
-      || e.metaKey || e.ctrlKey || e.altKey) return;
+      || e.target.tagName==='TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
   const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
   if (key) {e.preventDefault();$(key).click();}
   if (e.key==='c' && activeNode()) {e.preventDefault(); $('commentInput').focus();}
@@ -790,6 +929,8 @@ function applyLayout() {
   const root=document.documentElement.style;
   if (layout.board && wide()) root.setProperty('--board',Math.round(Math.min(Math.max(layout.board,280),maxBoard()))+'px');
   else root.removeProperty('--board');
+  if (layout.kib && wide()) root.setProperty('--kib',Math.round(Math.min(Math.max(layout.kib,130),520))+'px');
+  else root.removeProperty('--kib');
   root.setProperty('--moves',(layout.font||14)+'px');
 }
 function resizeBoard(width) {
@@ -818,6 +959,34 @@ $('split').addEventListener('keydown',e=>{
   if (!step) return;
   e.preventDefault(); e.stopPropagation();
   resizeBoard($('board').getBoundingClientRect().width+step);
+  writeJSON(layoutKey,layout);
+});
+$('hsplit').addEventListener('pointerdown',e=>{
+  if (e.button!==0) return;
+  e.preventDefault();
+  $('hsplit').setPointerCapture(e.pointerId);
+  $('hsplit').classList.add('active');
+  const asideRect=document.querySelector('aside').getBoundingClientRect();
+  const move=ev=>{
+    layout.kib=Math.min(Math.max(asideRect.bottom-ev.clientY-6, 130), Math.max(240, asideRect.height-180));
+    applyLayout();
+  };
+  const up=()=>{
+    $('hsplit').classList.remove('active');
+    $('hsplit').removeEventListener('pointermove',move);
+    writeJSON(layoutKey,layout);
+  };
+  $('hsplit').addEventListener('pointermove',move);
+  $('hsplit').addEventListener('pointerup',up,{once:true});
+  $('hsplit').addEventListener('pointercancel',up,{once:true});
+});
+$('hsplit').addEventListener('dblclick',()=>{delete layout.kib; applyLayout(); writeJSON(layoutKey,layout);});
+$('hsplit').addEventListener('keydown',e=>{
+  const step={ArrowUp:24,ArrowDown:-24}[e.key];
+  if (!step) return;
+  e.preventDefault(); e.stopPropagation();
+  layout.kib=Math.min(Math.max((layout.kib||210)+step,130),520);
+  applyLayout();
   writeJSON(layoutKey,layout);
 });
 function setFont(delta) {
@@ -879,6 +1048,7 @@ async function loadConfig() {
 
 async function init() {
   await loadConfig();
+  loadStudies();
   let saved;
   try {saved=JSON.parse(localStorage.getItem(storage));} catch {}
   if (Array.isArray(saved?.moves) && await loadGame(saved.fen,saved.moves,{index:saved.index,root:saved.root})) return;

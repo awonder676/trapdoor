@@ -23,6 +23,7 @@ from engine import BINARY, Engine, MOVE, pinned_engine
 from game_db import query_position
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "results" / "trapdoor_games.db"
+DEFAULT_STUDIES = Path(__file__).resolve().parents[1] / "studies"
 FALLBACK_ENGINE = Path(__file__).resolve().parents[1] / "rr_bins" / "v0_stage1c.exe"
 
 WEB = Path(__file__).with_name("web")
@@ -277,6 +278,32 @@ def stop_on_disconnect(connection, engine, stop_flag=None):
         thread.join()
 
 
+def _study_id(name):
+    slug = re.sub(r"[^A-Za-z0-9._ -]+", "", name.strip()).strip(" .")
+    slug = re.sub(r"\s+", "_", slug)[:80]
+    if not slug:
+        raise ValueError("Enter a valid study name.")
+    return slug
+
+
+def list_studies(studies_dir):
+    if not studies_dir or not Path(studies_dir).is_dir():
+        return []
+    out = []
+    for f in sorted(Path(studies_dir).glob("*.study.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            meta = json.loads(f.read_text(encoding="utf-8"))
+            out.append(dict(
+                id=f.name[:-len(".study.json")],
+                name=meta.get("name", f.stem),
+                pgn=meta.get("pgn", ""),
+                updated=meta.get("updated", int(f.stat().st_mtime)),
+            ))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     def headers_for(self, mime, size=None):
         self.send_response(200)
@@ -298,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
                                   nets=[f"{name}: {Path(path).name}" for name, path in nets])).encode()
             self.headers_for("application/json", len(raw))
             return self.wfile.write(raw)
+        if self.path == "/studies":
+            raw = json.dumps(dict(studies=list_studies(getattr(self.server, "studies_dir", DEFAULT_STUDIES)))).encode()
+            self.headers_for("application/json", len(raw))
+            return self.wfile.write(raw)
         if self.path not in FILES:
             return self.send_error(404)
         name, mime = FILES[self.path]
@@ -311,7 +342,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         host = self.headers.get("Host")
-        if (self.path not in ("/position", "/analyse", "/explorer")
+        allowed = ("/position", "/analyse", "/explorer", "/studies/save", "/studies/load", "/studies/delete")
+        if (self.path not in allowed
                 or host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
                 or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
                 or self.headers.get_content_type() != "application/json"):
@@ -319,11 +351,49 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_for("application/x-ndjson")
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 16384:
+            max_size = 2 * 1024 * 1024 if self.path.startswith("/studies/") else 16384
+            if not 0 < size <= max_size:
                 raise ValueError("Invalid request length.")
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
-                raise ValueError("Expected a position.")
+                raise ValueError("Expected a JSON object.")
+            if self.path.startswith("/studies/"):
+                sdir = Path(getattr(self.server, "studies_dir", DEFAULT_STUDIES))
+                if self.path == "/studies/save":
+                    name = str(data.get("name", "")).strip()
+                    sid = _study_id(name)
+                    sdir.mkdir(parents=True, exist_ok=True)
+                    pgn_text = str(data.get("pgn", ""))
+                    rec = dict(
+                        id=sid,
+                        name=name,
+                        fen=str(data.get("fen", "")),
+                        root=data.get("root", {"children": []}),
+                        moves=data.get("moves", []),
+                        index=int(data.get("index", 0)),
+                        pgn=pgn_text,
+                        updated=int(time.time()),
+                    )
+                    (sdir / f"{sid}.study.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
+                    pgn_doc = f'[Event "{name}"]\n[Variant "Trapdoor"]\n'
+                    if rec["fen"]:
+                        pgn_doc += f'[FEN "{rec["fen"]}"]\n'
+                    pgn_doc += f'\n{pgn_text or "*"} *\n'
+                    (sdir / f"{sid}.pgn").write_text(pgn_doc, encoding="utf-8")
+                    return self.emit(dict(ok=True, id=sid, name=name, studies=list_studies(sdir)))
+                if self.path == "/studies/load":
+                    sid = _study_id(str(data.get("id", "")))
+                    fp = sdir / f"{sid}.study.json"
+                    if not fp.is_file():
+                        raise ValueError("Study not found.")
+                    return self.emit(json.loads(fp.read_text(encoding="utf-8")))
+                if self.path == "/studies/delete":
+                    sid = _study_id(str(data.get("id", "")))
+                    for ext in (".study.json", ".pgn"):
+                        fp = sdir / f"{sid}{ext}"
+                        if fp.is_file():
+                            fp.unlink()
+                    return self.emit(dict(ok=True, studies=list_studies(sdir)))
             state = replay(data, self.server.lookup)
             if self.path == "/explorer":
                 db_path = getattr(self.server, "db_path", DEFAULT_DB)
@@ -380,11 +450,12 @@ def champion(directory, state=None):
 
 
 @contextmanager
-def board_session(server, binary, weights=None, identity=None, db_path=None):
+def board_session(server, binary, weights=None, identity=None, db_path=None, studies_dir=None):
     """Keep the board and its cached rules process together for both launchers."""
     server.binary, server.weights = binary, weights
     server.champion = identity
     server.db_path = db_path if db_path is not None else DEFAULT_DB
+    server.studies_dir = studies_dir if studies_dir is not None else DEFAULT_STUDIES
     server.analysis_pool = PersistentAnalysisEngine(binary, weights=weights, nets=getattr(server, "nets", ()))
     try:
         with server, Engine(binary, hash_mb=8, weights=weights) as rules:
@@ -409,6 +480,8 @@ def main():
     parser.add_argument("--engine", type=Path, help="Override engine binary path")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB,
                         help="SQLite game database for the opening explorer")
+    parser.add_argument("--studies-dir", type=Path, default=DEFAULT_STUDIES,
+                        help="Directory to save/load annotated study PGNs")
     parser.add_argument("--threads", type=int, default=THREADS,
                         help=f"Default search threads (the page can change it; max {CPUS})")
     parser.add_argument("--hash", type=int, default=HASH_MB, choices=HASH_CHOICES, help="Default hash in MB")
@@ -454,7 +527,7 @@ def main():
         webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return
     server.threads, server.hash_mb, server.nets = args.threads, args.hash, nets
-    with board_session(server, binary, weights, identity, db_path=args.db) as url:
+    with board_session(server, binary, weights, identity, db_path=args.db, studies_dir=args.studies_dir) as url:
         print("Trapdoor Chess", url, f"| default {args.threads} threads, {args.hash} MB hash, {CPUS} cores",
               flush=True)
         for name, path in nets:

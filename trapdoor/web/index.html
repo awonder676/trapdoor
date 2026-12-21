@@ -66,8 +66,9 @@
  <aside>
   <section class="history panel">
    <div class="heading">
-    <div class="tabs" role="tablist" aria-label="Notation and database">
+    <div class="tabs" role="tablist" aria-label="Notation, studies, and database">
      <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Notation</button>
+     <button id="tabStudies" class="tab" role="tab" aria-selected="false">Studies <span id="studyCount"></span></button>
      <button id="tabDb" class="tab" role="tab" aria-selected="false">Database <span id="dbCount"></span></button>
     </div>
     <div class="tools font-tools">
@@ -75,6 +76,7 @@
      <button id="bigger" title="Bigger notation text" aria-label="Bigger move text">A+</button>
     </div>
     <div class="tools" id="moveTools">
+     <button id="saveStudyBtn" title="Save study to PGN database (Ctrl+S)">💾 Save</button>
      <button id="promoteVar" disabled title="Promote this variation up one level">↑ Promote</button>
      <button id="makeMain" disabled title="Make this variation the main line">⇑ Main line</button>
      <button id="deleteLine" disabled title="Delete this variation (or truncate from current move)">✕ Delete</button>
@@ -82,6 +84,7 @@
     </div>
    </div>
    <div id="history" class="notation"></div>
+   <div id="studiesPane" hidden></div>
    <div id="explorer" hidden></div>
    <div class="anno-bar" id="annoBar">
     <div class="nags" role="group" aria-label="Move annotations">
@@ -112,6 +115,9 @@
     <button id="last" title="End (End)" aria-label="End"><svg><use href="#end"/></svg></button>
    </div>
   </section>
+
+  <div id="hsplit" role="separator" aria-orientation="horizontal" aria-label="Resize engine panel" tabindex="0"
+       title="Drag to resize engine panel · double-click to reset"></div>
 
   <section class="analysis panel kibitzer">
    <div class="kib-bar">
@@ -208,6 +214,15 @@
   <p class="note">The engine stays alive between moves so Hash/TT is reused immediately. Changing threads or hash restarts the engine once.</p>
   <p class="note" id="netInfo"></p>
   <footer><button type="button" data-close>Cancel</button><button class="primary" id="engineSave">Save</button></footer>
+ </form>
+</dialog>
+<dialog id="saveStudyDialog">
+ <form id="saveStudyForm" method="dialog">
+  <h2>Save study</h2>
+  <label>Study name <span>Saved as .pgn + full variation tree in studies/</span>
+   <input id="studyNameInput" type="text" required placeholder="e.g. e4 e5, d4 d5, Sicilian..." autocomplete="off">
+  </label>
+  <footer><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save study</button></footer>
  </form>
 </dialog>
 <dialog id="promote"><h2>Promote to</h2><div></div></dialog>
