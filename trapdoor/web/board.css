@@ -105,7 +105,7 @@ aside {display:flex;flex-direction:column;gap:0;height:max(calc(var(--board) + 4
 #hsplit:focus-visible {outline:none}
 
 /* TOP: Inline ChessBase Notation + Studies + Database */
-.history {flex:1 1 auto;display:flex;flex-direction:column;min-height:170px;overflow:hidden;padding-bottom:6px}
+.history {position:relative;flex:1 1 auto;display:flex;flex-direction:column;min-height:170px;overflow:hidden;padding-bottom:6px}
 .history .heading {padding-bottom:6px;border-bottom:1px solid var(--line);gap:6px}
 .tabs {display:flex;align-items:center;gap:4px}
 .tab {min-height:26px;padding:3px 10px;font-size:13px;font-weight:650;color:var(--muted);border-radius:6px}
@@ -163,11 +163,13 @@ aside {display:flex;flex-direction:column;gap:0;height:max(calc(var(--board) + 4
 #commentSave {min-height:26px;padding:3px 10px;background:var(--lift);color:var(--ice);font-size:12px}
 #commentSave:hover:not(:disabled) {background:var(--mint);color:#0b2826}
 
-.var-chooser {display:flex;flex-wrap:wrap;gap:4px;padding:5px 6px;border-top:1px solid var(--line);background:#121d29}
-.var-chooser button {flex:1 1 auto;min-height:26px;padding:3px 10px;border-radius:5px;background:#1c2c3c;color:#c7d8e6;font-size:13px;font-weight:600;justify-content:flex-start;border:1px solid transparent}
-.var-chooser button:hover {background:#253a4e;color:#fff}
-.var-chooser button.sel {background:#2a7dd8;color:#fff;border-color:#5ea8ff}
-.var-chooser .var-hint {width:100%;font-size:11px;color:var(--muted);padding:0 2px}
+.var-chooser {position:absolute;top:46px;right:14px;z-index:15;min-width:175px;max-width:240px;max-height:calc(100% - 120px);overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:9px;background:#1b2a3ae8;backdrop-filter:blur(6px);border:1px solid #4d6782;box-shadow:0 10px 28px #0009}
+.var-chooser-hdr {display:flex;justify-content:space-between;align-items:center;padding:2px 6px 5px;font-size:11px;font-weight:650;color:var(--muted);border-bottom:1px solid var(--line);margin-bottom:2px}
+.var-chooser button {width:100%;min-height:28px;padding:4px 9px;border-radius:5px;background:transparent;color:#d6e4ef;font-size:13.5px;font-weight:600;justify-content:space-between;border:1px solid transparent;text-align:left}
+.var-chooser button:hover {background:#ffffff14;color:#fff}
+.var-chooser button.sel {background:#2a7dd8;color:#fff;border-color:#68b0ff}
+.var-chooser .var-tag {font-size:10.5px;font-weight:650;color:var(--mint);opacity:.9;margin-left:8px}
+.var-chooser button.sel .var-tag {color:#dff1ff}
 .nav {border-top:1px solid var(--line);display:flex;padding-top:4px;gap:4px}
 .nav button {flex:1;min-height:26px;padding:2px;color:#cfdee7}
 .nav svg {width:18px;height:18px}

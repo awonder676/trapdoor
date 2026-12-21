@@ -304,6 +304,10 @@ function renderVarChooser() {
   if (varChoiceIdx >= kids.length) varChoiceIdx=0;
   box.hidden=false;
   box.replaceChildren();
+  const hdr=document.createElement('div');
+  hdr.className='var-chooser-hdr';
+  hdr.innerHTML='<span>Variations</span><span>↑↓ · →</span>';
+  box.append(hdr);
   const p=state ? ply(state.fen) : 0;
   const prefix=Math.floor(p/2)+1+(p%2?'...':'.');
   kids.forEach((child, idx)=>{
@@ -312,11 +316,16 @@ function renderVarChooser() {
     b.setAttribute('role','option');
     b.setAttribute('aria-selected',String(idx===varChoiceIdx));
     if (idx===varChoiceIdx) b.className='sel';
-    b.textContent=(freeChoice(child.move)?'':prefix)+child.san+(child.nag||'');
+    const label=(freeChoice(child.move)?'':prefix)+child.san+(child.nag||'');
+    b.innerHTML='<span>'+(idx===varChoiceIdx?'▸ ':'')+label+'</span>'+(idx===0?'<span class="var-tag">Main</span>':'');
     b.onclick=()=>stepIntoChild(idx);
     b.onpointerenter=()=>{
       varChoiceIdx=idx;
-      box.querySelectorAll('button').forEach((el,i)=>el.classList.toggle('sel',i===idx));
+      box.querySelectorAll('button').forEach((el,i)=>{
+        el.classList.toggle('sel',i===idx);
+        const s=el.firstElementChild;
+        if (s) s.textContent=(i===idx?'▸ ':'')+s.textContent.replace(/^▸ /,'');
+      });
       drawArrow(child.move);
     };
     b.onpointerleave=()=>drawArrow(best);
