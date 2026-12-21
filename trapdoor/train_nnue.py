@@ -314,9 +314,10 @@ def _make_model(hidden=256, num_buckets=24):
             h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
             eff_w = self.effective_out_w()
             eff_b = self.effective_out_b()
-            w = eff_w[bucket]
-            b = eff_b[bucket]
-            out_stm = (h * w).sum(dim=1) + b
+            # Use Tensor Core matmul + gather instead of eff_w[bucket] to avoid CUDA atomicAdd
+            # contention when num_buckets is small (e.g. 4 buckets for SixNet -> 5x faster).
+            out_all = torch.matmul(h, eff_w.t()) + eff_b
+            out_stm = out_all.gather(1, bucket.unsqueeze(1)).squeeze(1)
             # Return White-POV logit (1.0 == SCALE centipawns)
             return out_stm * (1.0 - 2.0 * stm)
 

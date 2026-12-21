@@ -15,8 +15,8 @@ mkdir -p "$WORK" "$NETS"
 cd "$REPO"
 
 CORES="$(PYTHONPATH=dependencies:trapdoor /venv/main/bin/python3 -c 'import serve; print(serve.CPUS)')"
-WORKERS="$CORES"
-MATCH_JOBS=$(( CORES > 16 ? CORES - 4 : CORES ))
+WORKERS=$(( CORES > 8 ? CORES - 4 : CORES ))
+MATCH_JOBS=$(( CORES > 16 ? CORES - 6 : CORES ))
 
 log() {
     echo "[$(date '+%H:%M:%S')] $*" | tee -a "$SUMMARY"
@@ -34,13 +34,17 @@ fi
 # ---------------------------------------------------------------------------
 # GEN 1: 50M positions (both pre+post drop) from baseline, compare L1=256 vs L1=512
 # ---------------------------------------------------------------------------
-log "--- GEN 1: Datagen 50M positions (nodes=5000, mode=both) ---"
-rm -rf "$WORK/g1_data"
-PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py \
-    --engine "$ENG" --workers "$WORKERS" --positions 50000000 --nodes 5000 \
-    --mode both --randplies 6 --seed 101 --out "$WORK/g1_data" --overwrite
+if [ -d "$WORK/g1_data" ] && [ "$(ls -1 "$WORK/g1_data"/shard_*.tdat 2>/dev/null | wc -l)" -ge 100 ]; then
+    log "--- GEN 1: Reusing existing g1_data shards ---"
+else
+    log "--- GEN 1: Datagen 50M positions (nodes=5000, mode=both) ---"
+    rm -rf "$WORK/g1_data"
+    PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py \
+        --engine "$ENG" --workers "$WORKERS" --positions 50000000 --nodes 5000 \
+        --mode both --randplies 6 --seed 101 --out "$WORK/g1_data" --overwrite
+fi
 
-PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g1_data" | head -n 16 | tee -a "$SUMMARY"
+(PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g1_data" || true) | sed -n '1,16p' | tee -a "$SUMMARY"
 
 for L1 in 256 512; do
     log "--- GEN 1: Training BeforeNet & SixNet (L1=$L1) ---"
@@ -84,7 +88,7 @@ PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py \
     --mode both --randplies 6 --seed 202 --out "$WORK/g2_data" --overwrite \
     --before-net "$NETS/best_before.bin" --six-net "$NETS/best_six.bin"
 
-PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g2_data" | head -n 16 | tee -a "$SUMMARY"
+(PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g2_data" || true) | sed -n '1,16p' | tee -a "$SUMMARY"
 
 log "--- GEN 2: Training BeforeNet & SixNet (L1=$BEST_L1 on G1+G2) ---"
 /venv/main/bin/python3 trapdoor/train_nnue.py \
@@ -127,7 +131,7 @@ PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py \
     --mode both --randplies 6 --seed 303 --out "$WORK/g3_data" --overwrite \
     --before-net "$NETS/best_before.bin" --six-net "$NETS/best_six.bin"
 
-PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g3_data" | head -n 16 | tee -a "$SUMMARY"
+(PYTHONPATH=dependencies /venv/main/bin/python3 trapdoor/run_datagen.py --inspect "$WORK/g3_data" || true) | sed -n '1,16p' | tee -a "$SUMMARY"
 
 log "--- GEN 3: Training BeforeNet & SixNet (L1=$BEST_L1 on G2+G3) ---"
 /venv/main/bin/python3 trapdoor/train_nnue.py \
