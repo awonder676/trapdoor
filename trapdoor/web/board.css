@@ -91,6 +91,7 @@ main.wrap {display:grid;grid-template-columns:calc(var(--board) + 32px) 12px min
 .square.target::after {inset:34%;background:#06283160;border-radius:50%}
 .square.capture::after {inset:4%;border-radius:50%;border:5px solid #0f403d7d}
 #hint {position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none;fill:#e9b949cc;stroke:#10192288;stroke-width:1.2}
+#drawings {position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}
 #files,#ranks {display:grid;position:absolute;font:500 11px/1.4 "SF Mono",Menlo,monospace;color:var(--muted);text-align:center}
 #files {top:calc(100% + 4px);width:100%;grid-template-columns:repeat(8,1fr)}
 #ranks {height:100%;top:0;left:-12px;grid-template-rows:repeat(8,1fr);align-items:center}
@@ -162,6 +163,11 @@ aside {display:flex;flex-direction:column;gap:0;height:max(calc(var(--board) + 4
 #commentSave {min-height:26px;padding:3px 10px;background:var(--lift);color:var(--ice);font-size:12px}
 #commentSave:hover:not(:disabled) {background:var(--mint);color:#0b2826}
 
+.var-chooser {display:flex;flex-wrap:wrap;gap:4px;padding:5px 6px;border-top:1px solid var(--line);background:#121d29}
+.var-chooser button {flex:1 1 auto;min-height:26px;padding:3px 10px;border-radius:5px;background:#1c2c3c;color:#c7d8e6;font-size:13px;font-weight:600;justify-content:flex-start;border:1px solid transparent}
+.var-chooser button:hover {background:#253a4e;color:#fff}
+.var-chooser button.sel {background:#2a7dd8;color:#fff;border-color:#5ea8ff}
+.var-chooser .var-hint {width:100%;font-size:11px;color:var(--muted);padding:0 2px}
 .nav {border-top:1px solid var(--line);display:flex;padding-top:4px;gap:4px}
 .nav button {flex:1;min-height:26px;padding:2px;color:#cfdee7}
 .nav svg {width:18px;height:18px}

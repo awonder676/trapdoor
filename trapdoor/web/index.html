@@ -57,6 +57,7 @@
    <div class="squares">
     <div id="board" aria-label="Chess position"></div>
     <svg id="hint" viewBox="0 0 800 800" aria-hidden="true"><path/></svg>
+    <svg id="drawings" viewBox="0 0 800 800" aria-hidden="true"></svg>
     <div id="files"></div><div id="ranks"></div>
    </div>
   </div>
@@ -109,6 +110,7 @@
      <button type="submit" id="commentSave" title="Save comment">Save</button>
     </form>
    </div>
+   <div id="varChooser" class="var-chooser" hidden role="listbox" aria-label="Choose variation (↑/↓ then →)"></div>
    <div class="nav">
     <button id="first" title="Start (Home)" aria-label="Start"><svg class="back"><use href="#end"/></svg></button>
     <button id="prev" title="Previous (←)" aria-label="Previous"><svg class="back"><use href="#next"/></svg></button>

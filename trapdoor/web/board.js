@@ -8,6 +8,7 @@ const demo = 'd2d4 d7d5 b1c3 b8c6 c1f4 e7e5 f4e5 c8g4 g1f3 f8b4 e2e3 d8e7 f1b5 g
 const files = 'abcdefgh';
 const storage = 'trapdoor-study-v1';
 let state, study=new Study(), selected, pieces={}, flipped=false, drag, paused=false;
+let rdrag=null, shapes=[], varChoiceIdx=0;
 let currentRequest, searchRequest, explorerRequest, best, lineCount=3, toastTimer, busy=false;
 let lastSeconds='3', activeTab='moves', currentStudyName='';
 const layoutKey='trapdoor-layout-v1', engineKey='trapdoor-engine-v1';
@@ -81,6 +82,8 @@ async function loadGame(fen, moves, {index=moves.length, practice=false, action=
     $('import').close();
     selected=null;
     best=null;
+    shapes=[];
+    varChoiceIdx=0;
     saveStudy();
     render();
     analyse();
@@ -118,6 +121,44 @@ function drawArrow(move) {
   path.setAttribute('transform','translate('+(x*100+50)+' '+(y*100+50)+') rotate('+angle+')');
   path.setAttribute('d','M22 -8 H'+(length-31)+' v-13 l32 21 -32 21 v-13 H22 Z');
 }
+const SHAPE_COLORS={green:'#38c95e', red:'#e84a4f', yellow:'#f2b93b', blue:'#3b9eff'};
+function shapeColor(e) {
+  if (e.shiftKey) return 'red';
+  if (e.altKey) return 'yellow';
+  if (e.ctrlKey || e.metaKey) return 'blue';
+  return 'green';
+}
+function renderShapes(preview=null) {
+  const svg=$('drawings');
+  if (!svg) return;
+  const list=preview ? [...shapes, preview] : shapes;
+  const parts=[];
+  for (const sh of list) {
+    const col=SHAPE_COLORS[sh.color] || SHAPE_COLORS.green;
+    const op=sh.preview ? '0.55' : '0.82';
+    const [x,y]=coordinates(sh.from);
+    const cx=x*100+50, cy=y*100+50;
+    if (sh.from===sh.to) {
+      parts.push(`<circle cx="${cx}" cy="${cy}" r="43" fill="none" stroke="${col}" stroke-width="8" opacity="${op}"/>`);
+    } else {
+      const [a,b]=coordinates(sh.to);
+      const length=100*Math.hypot(a-x,b-y)-14;
+      const angle=Math.atan2(b-y,a-x)*180/Math.PI;
+      parts.push(`<path transform="translate(${cx} ${cy}) rotate(${angle})" d="M20 -7.5 H${length-30} v-13.5 l34 21 -34 21 v-13.5 H20 Z" fill="${col}" opacity="${op}"/>`);
+    }
+  }
+  svg.innerHTML=parts.join('');
+}
+function toggleShape(from, to, color) {
+  const idx=shapes.findIndex(s=>s.from===from && s.to===to);
+  if (idx>=0) {
+    if (shapes[idx].color===color) shapes.splice(idx,1);
+    else shapes[idx].color=color;
+  } else {
+    shapes.push({from, to, color});
+  }
+  renderShapes();
+}
 function markSelection() {
   const targets = selected ? Object.keys(state.legal).filter(m => m.startsWith(selected)).map(m=>m.slice(2,4)) : [];
   for (const cell of $('board').children) {
@@ -154,6 +195,7 @@ function drawBoard() {
   }
   $('board').replaceChildren(...cells);
   markSelection();
+  renderShapes();
 }
 function choose(square) {
   if (!state || busy || engineTurn() || state.result!=='*') return;
@@ -179,14 +221,34 @@ function choose(square) {
 $('board').addEventListener('click',e=>{
   if (e.detail===0 && e.target.dataset.square) choose(e.target.dataset.square);
 });
+$('board').addEventListener('contextmenu',e=>e.preventDefault());
 $('board').addEventListener('pointerdown',e=>{
-  if (!e.isPrimary || e.button!==0 || !state || busy || engineTurn() || state.result!=='*') return;
+  if (!e.isPrimary || !state) return;
   const cell=e.target.closest('button');
+  if (e.button===2) {
+    if (!cell || !cell.dataset.square) return;
+    e.preventDefault();
+    rdrag={from:cell.dataset.square, to:cell.dataset.square, color:shapeColor(e), id:e.pointerId};
+    cell.setPointerCapture(e.pointerId);
+    renderShapes({...rdrag, preview:true});
+    return;
+  }
+  if (e.button!==0) return;
+  if (shapes.length) {shapes=[]; renderShapes();}
+  if (busy || engineTurn() || state.result!=='*') return;
   if (!cell || cell.disabled) return;
   drag={cell,sq:cell.dataset.square,x:e.clientX,y:e.clientY,id:e.pointerId};
   cell.setPointerCapture(e.pointerId);
 });
 $('board').addEventListener('pointermove',e=>{
+  if (rdrag && rdrag.id===e.pointerId) {
+    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.square')?.dataset.square;
+    if (target && target!==rdrag.to) {
+      rdrag.to=target;
+      renderShapes({...rdrag, preview:true});
+    }
+    return;
+  }
   if (!drag || drag.id!==e.pointerId) return;
   if (!drag.ghost && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>6
       && Object.keys(state.legal).some(m=>m.startsWith(drag.sq))) {
@@ -204,9 +266,18 @@ function stopDrag() {
   drag?.ghost?.remove();
   drag?.cell.classList.remove('dragging');
   drag=null;
+  if (rdrag) {rdrag=null; renderShapes();}
 }
 $('board').addEventListener('pointercancel',stopDrag);
 $('board').addEventListener('pointerup',e=>{
+  if (rdrag && rdrag.id===e.pointerId) {
+    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.square')?.dataset.square || rdrag.to;
+    const {from, color}=rdrag;
+    rdrag=null;
+    if (target) toggleShape(from, target, color);
+    else renderShapes();
+    return;
+  }
   if (!drag || drag.id!==e.pointerId) return;
   const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.square')?.dataset.square;
   const sq=drag.ghost?target:drag.sq;
@@ -215,6 +286,56 @@ $('board').addEventListener('pointerup',e=>{
 });
 function activeNode() {
   return cursor() ? study.line[cursor()-1] : null;
+}
+function currentChildren() {
+  const node=activeNode() || study.root;
+  return node?.children || [];
+}
+function renderVarChooser() {
+  const box=$('varChooser');
+  if (!box) return;
+  const kids=currentChildren();
+  if (kids.length < 2) {
+    box.hidden=true;
+    box.replaceChildren();
+    varChoiceIdx=0;
+    return;
+  }
+  if (varChoiceIdx >= kids.length) varChoiceIdx=0;
+  box.hidden=false;
+  box.replaceChildren();
+  const p=state ? ply(state.fen) : 0;
+  const prefix=Math.floor(p/2)+1+(p%2?'...':'.');
+  kids.forEach((child, idx)=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.setAttribute('role','option');
+    b.setAttribute('aria-selected',String(idx===varChoiceIdx));
+    if (idx===varChoiceIdx) b.className='sel';
+    b.textContent=(freeChoice(child.move)?'':prefix)+child.san+(child.nag||'');
+    b.onclick=()=>stepIntoChild(idx);
+    b.onpointerenter=()=>{
+      varChoiceIdx=idx;
+      box.querySelectorAll('button').forEach((el,i)=>el.classList.toggle('sel',i===idx));
+      drawArrow(child.move);
+    };
+    b.onpointerleave=()=>drawArrow(best);
+    box.append(b);
+  });
+}
+function stepIntoChild(idx) {
+  const kids=currentChildren();
+  const child=kids[idx];
+  if (!child || !state) return;
+  loadGame(state.start, [...state.moves, child.move], {action:'extend'});
+}
+function stepForward() {
+  const kids=currentChildren();
+  if (kids.length >= 2) {
+    stepIntoChild(varChoiceIdx < kids.length ? varChoiceIdx : 0);
+  } else {
+    go(cursor()+1);
+  }
 }
 function syncAnnoBar() {
   const node=activeNode();
@@ -324,6 +445,7 @@ function drawHistory() {
   $('makeMain').disabled=!inVar;
   $('deleteLine').disabled=!cursor();
   syncAnnoBar();
+  renderVarChooser();
 }
 function render() {
   stopDrag();
@@ -972,7 +1094,7 @@ function renderStudies(list, isLocal = false) {
 
 $('first').onclick=()=>go(0);
 $('prev').onclick=()=>go(cursor()-1);
-$('nextMove').onclick=()=>go(cursor()+1);
+$('nextMove').onclick=()=>stepForward();
 $('last').onclick=()=>go(study.line.length);
 $('reverse').onclick=()=>{flipped=!flipped;drawBoard();};
 $('fen').onclick=()=>copy(state.fen);
@@ -1076,11 +1198,24 @@ document.addEventListener('keydown',e=>{
   }
   if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.target.tagName==='INPUT'
       || e.target.tagName==='TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
+  const kids=currentChildren();
+  if (kids.length >= 2 && (e.key==='ArrowUp' || e.key==='ArrowDown')) {
+    e.preventDefault();
+    varChoiceIdx=(varChoiceIdx + (e.key==='ArrowDown' ? 1 : -1) + kids.length) % kids.length;
+    renderVarChooser();
+    drawArrow(kids[varChoiceIdx].move);
+    return;
+  }
+  if (kids.length >= 2 && e.key==='Enter') {
+    e.preventDefault();
+    stepForward();
+    return;
+  }
   const key={ArrowLeft:'prev',ArrowRight:'nextMove',Home:'first',End:'last',f:'reverse'}[e.key];
   if (key) {e.preventDefault();$(key).click();}
   if (e.key==='c' && activeNode()) {e.preventDefault(); $('commentInput').focus();}
   if (e.key===']') {e.preventDefault(); deleteAfterCursor();}
-  if (e.key==='Escape') {closeMoveMenu(); selected=null; markSelection();}
+  if (e.key==='Escape') {closeMoveMenu(); selected=null; shapes=[]; renderShapes(); markSelection();}
 });
 // Layout: the board width is set by dragging the divider; the move list takes the rest.
 const wide=()=>window.innerWidth>960;
