@@ -104,8 +104,17 @@ bool load_net(Net& net, const std::string& path, const char* label) {
     return true;
 }
 
-inline int compute_bucket(const Net& net, int left) {
-    int raw = (net.target_id == 0) ? (left - 1) : left;
+inline int compute_bucket(const Net& net, const Position& pos) {
+    if (net.target_id == 1)
+    {
+        if (net.num_buckets <= 1)
+            return 0;
+        int pc  = pos.count<ALL_PIECES>();
+        int raw = (pc - 2) * net.num_buckets / 30;
+        return std::clamp(raw, 0, net.num_buckets - 1);
+    }
+    int left = pos.plies_to_drop();
+    int raw  = (net.target_id == 0) ? (left - 1) : left;
     return std::clamp(raw, 0, net.num_buckets - 1);
 }
 
@@ -153,7 +162,7 @@ int eval_net(const Net& net, const Position& pos, uint8_t expectedMode) {
     const int16_t* stmAcc = (pos.side_to_move() == WHITE) ? accW : accB;
     const int16_t* oppAcc = (pos.side_to_move() == WHITE) ? accB : accW;
 
-    const int      bucket = compute_bucket(net, pos.plies_to_drop());
+    const int      bucket = compute_bucket(net, pos);
     const int16_t* outW   = net.out_w + size_t(bucket) * 2 * L1;
 
     int64_t rawSum = net.fast_dot

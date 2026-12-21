@@ -183,10 +183,16 @@ void run_datagen(std::istringstream& is) {
 
         int rTarget = 0;
         if (randPlies > 0) {
-            int lo = std::max(2, randPlies - 2);
-            int hi = randPlies + 2;
-            std::uniform_int_distribution<int> rdist(lo, hi);
-            rTarget = rdist(rng);
+            // Mix 20% low-ply starts (1..3) so Moves 1-2 (left=21..23) get real training coverage,
+            // and 80% standard [randPlies-2, randPlies+2] starts for broad board diversity.
+            if (std::uniform_int_distribution<int>(0, 4)(rng) == 0) {
+                int hiLow = std::min(3, randPlies);
+                rTarget = std::uniform_int_distribution<int>(1, std::max(1, hiLow))(rng);
+            } else {
+                int lo = std::max(2, randPlies - 2);
+                int hi = randPlies + 2;
+                rTarget = std::uniform_int_distribution<int>(lo, hi)(rng);
+            }
         }
 
         bool badStart = false;

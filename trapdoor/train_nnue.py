@@ -162,7 +162,7 @@ def fit_wdl_scale(raw, n=2_000_000, seed=0):
     return best[0], best[1], float(np.mean((p400 - result) ** 2))
 
 
-def unpack_tdat_batch(raw, target="predrop"):
+def unpack_tdat_batch(raw, target="predrop", six_buckets=4):
     """Vectorized NumPy decoder: (B, 32) uint8 -> variable-length EmbeddingBag inputs + targets."""
     b_size = raw.shape[0]
     occ_bits = np.unpackbits(raw[:, 0:8], axis=1, bitorder="little")  # (B, 64)
@@ -190,7 +190,10 @@ def unpack_tdat_batch(raw, target="predrop"):
     if target == "predrop":
         bucket = np.clip(left - 1, 0, 23)
     elif target == "postdrop":
-        bucket = np.zeros(b_size, dtype=np.int64)
+        if six_buckets > 1:
+            bucket = np.clip(((counts - 2) * six_buckets) // 30, 0, six_buckets - 1)
+        else:
+            bucket = np.zeros(b_size, dtype=np.int64)
     else:
         bucket = np.clip(left, 0, 24)
 
@@ -209,16 +212,17 @@ def unpack_tdat_batch(raw, target="predrop"):
 class TdatUnpacker:
     """Zero-sync fixed-width (B, 32) PyTorch/GPU .tdat unpacker (padding_idx=768)."""
 
-    def __init__(self, device, target="predrop"):
+    def __init__(self, device, target="predrop", six_buckets=4):
         import torch
 
         self.device = device
         self.target = target
+        self.six_buckets = six_buckets
         self.bit_shifts = torch.arange(8, device=device, dtype=torch.uint8)
         self.sq_arange = torch.arange(64, device=device, dtype=torch.int64)
         self.pos_arange = torch.arange(32, device=device, dtype=torch.int64)
 
-    def unpack(self, raw_u8):
+    def unpack(self, raw_u8, hflip=False):
         import torch
 
         b_size = raw_u8.shape[0]
@@ -231,6 +235,15 @@ class TdatUnpacker:
         sq_buf = torch.zeros((b_size, 33), dtype=torch.int64, device=self.device)
         sq_buf.scatter_(1, slot, self.sq_arange.unsqueeze(0).expand(b_size, 64))
         sq32 = sq_buf[:, :32]
+
+        if hflip:
+            if self.target == "postdrop":
+                can_flip = torch.ones(b_size, dtype=torch.bool, device=self.device)
+            else:
+                # Exact horizontal symmetry whenever neither side has castling rights (phase bit 1 == 0)
+                can_flip = (raw_u8[:, 29] & 2) == 0
+            do_flip = can_flip & (torch.rand(b_size, device=self.device) < 0.5)
+            sq32 = torch.where(do_flip.unsqueeze(1), sq32 ^ 7, sq32)
 
         pcs = raw_u8[:, 8:24]
         nibs32 = torch.stack((pcs & 0x0F, (pcs >> 4) & 0x0F), dim=2).reshape(b_size, 32).to(torch.int64)
@@ -247,7 +260,12 @@ class TdatUnpacker:
         if self.target == "predrop":
             bucket = (left - 1).clamp(0, 23)
         elif self.target == "postdrop":
-            bucket = torch.zeros(b_size, dtype=torch.int64, device=self.device)
+            if self.six_buckets > 1:
+                bucket = torch.div((counts - 2) * self.six_buckets, 30, rounding_mode="floor").clamp(
+                    0, self.six_buckets - 1
+                )
+            else:
+                bucket = torch.zeros(b_size, dtype=torch.int64, device=self.device)
         else:
             bucket = left.clamp(0, 24)
 
@@ -265,12 +283,27 @@ def _make_model(hidden=256, num_buckets=24):
             self.num_buckets = n_buckets
             self.ft = nn.EmbeddingBag(769, hidden_dim, mode="sum", padding_idx=768)
             self.ft_bias = nn.Parameter(torch.zeros(hidden_dim))
-            self.out_w = nn.Parameter(torch.zeros(n_buckets, 2 * hidden_dim))
-            self.out_b = nn.Parameter(torch.zeros(n_buckets))
+            # Factorized output head: every bucket inherits shared chess knowledge and
+            # specializes smoothly via delta, preventing sparse/empty opening buckets from being random.
+            self.out_w_shared = nn.Parameter(torch.zeros(2 * hidden_dim))
+            self.out_w_delta = nn.Parameter(torch.zeros(n_buckets, 2 * hidden_dim))
+            self.out_b_shared = nn.Parameter(torch.zeros(()))
+            self.out_b_delta = nn.Parameter(torch.zeros(n_buckets))
             nn.init.normal_(self.ft.weight, std=0.05)
             with torch.no_grad():
                 self.ft.weight.data[768].zero_()
-            nn.init.normal_(self.out_w, std=0.02)
+            nn.init.normal_(self.out_w_shared, std=0.02)
+
+        def effective_out_w(self):
+            return self.out_w_shared.unsqueeze(0) + self.out_w_delta
+
+        def effective_out_b(self):
+            return self.out_b_shared + self.out_b_delta
+
+        def smooth_reg(self):
+            if self.num_buckets <= 1:
+                return self.out_w_delta.new_zeros(())
+            return (self.out_w_delta[1:] - self.out_w_delta[:-1]).square().mean()
 
         def forward(self, w_feats32, b_feats32, stm, bucket):
             acc_w = self.ft(w_feats32) + self.ft_bias
@@ -279,8 +312,10 @@ def _make_model(hidden=256, num_buckets=24):
             acc_stm = torch.where(is_black, acc_b, acc_w)
             acc_opp = torch.where(is_black, acc_w, acc_b)
             h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
-            w = self.out_w[bucket]
-            b = self.out_b[bucket]
+            eff_w = self.effective_out_w()
+            eff_b = self.effective_out_b()
+            w = eff_w[bucket]
+            b = eff_b[bucket]
             out_stm = (h * w).sum(dim=1) + b
             # Return White-POV logit (1.0 == SCALE centipawns)
             return out_stm * (1.0 - 2.0 * stm)
@@ -378,7 +413,9 @@ def run_selftest(data_paths):
             acc_stm = torch.where(is_black, acc_b, acc_w)
             acc_opp = torch.where(is_black, acc_w, acc_b)
             h = torch.clamp(torch.cat([acc_stm, acc_opp], dim=1), 0.0, 1.0).square()
-            out_sparse = ((h * model.out_w[bkt]).sum(dim=1) + model.out_b[bkt]) * (1.0 - 2.0 * stm)
+            out_sparse = (
+                (h * model.effective_out_w()[bkt]).sum(dim=1) + model.effective_out_b()[bkt]
+            ) * (1.0 - 2.0 * stm)
             max_diff = float((out_pad - out_sparse).abs().max().item())
             assert max_diff < 1e-5, f"[{dev}] EmbeddingBag parity diff too large: {max_diff}"
             assert float(model.ft.weight[768].abs().max().item()) == 0.0, f"[{dev}] pad row non-zero!"
@@ -397,8 +434,8 @@ def export_quantized_bin(model, out_bin, target, num_buckets, qa=QA, qb=QB, scal
     with torch.no_grad():
         ft_w = torch.round(model.ft.weight[:768].detach().cpu() * qa).clamp(-32767, 32767).to(torch.int16).numpy()
         ft_b = torch.round(model.ft_bias.detach().cpu() * qa).clamp(-32767, 32767).to(torch.int16).numpy()
-        out_w = torch.round(model.out_w.detach().cpu() * qb).clamp(-32767, 32767).to(torch.int16).numpy()
-        out_b = torch.round(model.out_b.detach().cpu() * (qa * qa * qb)).clamp(-2147483647, 2147483647).to(torch.int32).numpy()
+        out_w = torch.round(model.effective_out_w().detach().cpu() * qb).clamp(-32767, 32767).to(torch.int16).numpy()
+        out_b = torch.round(model.effective_out_b().detach().cpu() * (qa * qa * qb)).clamp(-2147483647, 2147483647).to(torch.int32).numpy()
 
     with out_bin.open("wb") as fh:
         # 32-byte header: magic(8) + target_id, L1, num_buckets, qa, qb, scale (6 * uint32)
@@ -414,14 +451,16 @@ def export_quantized_bin(model, out_bin, target, num_buckets, qa=QA, qb=QB, scal
     return ft_w, ft_b, out_w, out_b
 
 
-def check_quant_equivalence(model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out_b_q, qb=QB, scale=SCALE):
+def check_quant_equivalence(
+    model, raw_val, target, ft_w_q, ft_b_q, out_w_q, out_b_q, qb=QB, scale=SCALE, six_buckets=4
+):
     import torch
 
     n_chk = min(2048, raw_val.shape[0])
     sample_raw = raw_val[:n_chk]
-    batch = unpack_tdat_batch(sample_raw, target=target)
+    batch = unpack_tdat_batch(sample_raw, target=target, six_buckets=six_buckets)
     device = next(model.parameters()).device
-    unpacker = TdatUnpacker(device, target=target)
+    unpacker = TdatUnpacker(device, target=target, six_buckets=six_buckets)
 
     with torch.no_grad():
         wf32, bf32, _, stm, bkt, _, _ = unpacker.unpack(torch.from_numpy(sample_raw).to(device))
@@ -541,13 +580,30 @@ def train(args):
     else:
         print(f"Mode: {'Streaming prefetch' if device.type == 'cuda' else 'CPU'}", flush=True)
 
-    unpacker = TdatUnpacker(device, target=args.target)
-    num_buckets = {"predrop": 24, "postdrop": 1, "all": 25}[args.target]
+    unpacker = TdatUnpacker(device, target=args.target, six_buckets=args.six_buckets)
+    num_buckets = {"predrop": 24, "postdrop": args.six_buckets, "all": 25}[args.target]
     model = _make_model(hidden=args.hidden, num_buckets=num_buckets).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    use_fused = device.type == "cuda"
+    try:
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=use_fused)
+    except TypeError:
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(
         opt, T_max=max(1, args.epochs), eta_min=args.lr * 0.01
     )
+    use_bf16 = device.type == "cuda" and not args.no_bf16 and torch.cuda.is_bf16_supported()
+    hflip = not args.no_hflip
+    smooth_w = args.smooth_reg
+    print(f"Config: L1={args.hidden} buckets={num_buckets} bs={args.batch_size} lr={args.lr} "
+          f"wd={args.weight_decay} wdl_w={args.wdl_weight} hflip={hflip} bf16={use_bf16}", flush=True)
+
+    def clamp_weights():
+        with torch.no_grad():
+            model.ft.weight.clamp_(-1.98, 1.98)
+            model.ft.weight[768].zero_()
+            model.ft_bias.clamp_(-1.98, 1.98)
+            eff = (model.out_w_shared.unsqueeze(0) + model.out_w_delta).clamp(-out_clip, out_clip)
+            model.out_w_delta.copy_(eff - model.out_w_shared.unsqueeze(0))
 
     bs = args.batch_size
     wdl_w = args.wdl_weight
@@ -580,22 +636,19 @@ def train(args):
             for off in range(0, n_trn, bs):
                 idx = order[off : off + bs].long()
                 chunk_u8 = trn_raw_t[idx]
-                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8)
+                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8, hflip=hflip)
 
                 opt.zero_grad(set_to_none=True)
-                pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
-                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
-                loss = F.mse_loss(pred, tgt)
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
+                    tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
+                    mse = F.mse_loss(pred, tgt)
+                    loss = mse + (smooth_w * model.smooth_reg() if smooth_w > 0 else 0.0)
                 loss.backward()
                 opt.step()
+                clamp_weights()
 
-                with torch.no_grad():
-                    model.ft.weight.clamp_(-1.98, 1.98)
-                    model.ft.weight[768].zero_()
-                    model.ft_bias.clamp_(-1.98, 1.98)
-                    model.out_w.clamp_(-out_clip, out_clip)
-
-                trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
+                trn_loss_sum += mse.detach().to(torch.float64) * chunk_u8.shape[0]
         else:
             order_np = rng.permutation(n_trn)
             batch_iter = (
@@ -604,22 +657,19 @@ def train(args):
                 else (torch.from_numpy(trn_raw[order_np[off : off + bs]]) for off in range(0, n_trn, bs))
             )
             for chunk_u8 in batch_iter:
-                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8)
+                wf32, bf32, _, stm, bkt, sc, wdl = unpacker.unpack(chunk_u8, hflip=hflip)
 
                 opt.zero_grad(set_to_none=True)
-                pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
-                tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
-                loss = F.mse_loss(pred, tgt)
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    pred = torch.sigmoid(model(wf32, bf32, stm, bkt))
+                    tgt = wdl_w * (wdl * 0.5) + (1.0 - wdl_w) * torch.sigmoid(sc * inv_scale)
+                    mse = F.mse_loss(pred, tgt)
+                    loss = mse + (smooth_w * model.smooth_reg() if smooth_w > 0 else 0.0)
                 loss.backward()
                 opt.step()
+                clamp_weights()
 
-                with torch.no_grad():
-                    model.ft.weight.clamp_(-1.98, 1.98)
-                    model.ft.weight[768].zero_()
-                    model.ft_bias.clamp_(-1.98, 1.98)
-                    model.out_w.clamp_(-out_clip, out_clip)
-
-                trn_loss_sum += loss.detach().to(torch.float64) * chunk_u8.shape[0]
+                trn_loss_sum += mse.detach().to(torch.float64) * chunk_u8.shape[0]
 
         sched.step()
         trn_loss = float(trn_loss_sum.item()) / max(1, n_trn)
@@ -643,7 +693,9 @@ def train(args):
         model.load_state_dict(torch.load(args.checkpoint, map_location=device))
     if args.export_bin:
         q = export_quantized_bin(model, args.export_bin, args.target, num_buckets, qb=qb, scale=scale)
-        check_quant_equivalence(model, val_raw, args.target, *q, qb=qb, scale=scale)
+        check_quant_equivalence(
+            model, val_raw, args.target, *q, qb=qb, scale=scale, six_buckets=args.six_buckets
+        )
 
 
 def main():
@@ -655,7 +707,11 @@ def main():
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--batch-size", type=int, default=16384)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.0)
+    parser.add_argument("--smooth-reg", type=float, default=1e-3, help="Adjacent-bucket smoothness penalty")
+    parser.add_argument("--six-buckets", type=int, default=4, help="Piece-count output buckets for postdrop (SixNet)")
+    parser.add_argument("--no-hflip", action="store_true", help="Disable exact horizontal-mirror augmentation")
+    parser.add_argument("--no-bf16", action="store_true", help="Disable CUDA bfloat16 autocast")
     parser.add_argument("--wdl-weight", type=float, default=0.5, help="Blend: w*WDL + (1-w)*sigmoid(score/400)")
     parser.add_argument("--max-samples", type=int, help="Optional cap on loaded positions")
     parser.add_argument("--val-frac", type=float, default=0.02, help="Tail of each shard held out as unseen games")

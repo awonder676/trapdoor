@@ -95,13 +95,16 @@ class PersistentEngine:
             "legal": dict(pair.split(":") for pair in choices),
         }
 
-    def go_tc(self, wtime, btime, winc, binc):
+    def go_tc(self, wtime, btime, winc, binc, fixed_nodes=0):
         lines = []
         t0 = perf_counter()
-        self.send(
-            f"go wtime {max(1, int(wtime))} btime {max(1, int(btime))} "
-            f"winc {max(0, int(winc))} binc {max(0, int(binc))}"
-        )
+        if fixed_nodes > 0:
+            self.send(f"go nodes {fixed_nodes}")
+        else:
+            self.send(
+                f"go wtime {max(1, int(wtime))} btime {max(1, int(btime))} "
+                f"winc {max(0, int(winc))} binc {max(0, int(binc))}"
+            )
         best_line = self.until("bestmove ", lines.append)
         elapsed_ms = (perf_counter() - t0) * 1000.0
         best = best_line.split()[1]
@@ -166,6 +169,7 @@ def play_game(
     grace_ms=500,
     opening_idx=None,
     record_log=False,
+    fixed_nodes=0,
 ):
     """Play one game. cand_color: 0 if cand plays White, 1 if cand plays Black."""
     cand_eng.new_game()
@@ -200,8 +204,11 @@ def play_game(
             break
 
         eng.position(moves)
-        best, elapsed_ms, nodes, search_ms, info = eng.go_tc(rem_ms[0], rem_ms[1], inc_ms, inc_ms)
-        rem_ms[stm] -= elapsed_ms
+        best, elapsed_ms, nodes, search_ms, info = eng.go_tc(
+            rem_ms[0], rem_ms[1], inc_ms, inc_ms, fixed_nodes=fixed_nodes
+        )
+        if fixed_nodes == 0:
+            rem_ms[stm] -= elapsed_ms
         stats[role]["nodes"] += nodes
         stats[role]["time_ms"] += elapsed_ms
         stats[role]["search_ms"] += search_ms
@@ -476,6 +483,10 @@ def main():
     parser.add_argument("--cand", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--tc", type=str, default="10+0.1")
+    parser.add_argument("--nodes", type=int, default=0, help="Fixed nodes per move (overrides --tc for pure eval test)")
+    parser.add_argument("--sprt", action="store_true", help="Stop early when Pentanomial SPRT LLR crosses +/-2.944")
+    parser.add_argument("--elo0", type=float, default=0.0, help="SPRT H0 Elo")
+    parser.add_argument("--elo1", type=float, default=15.0, help="SPRT H1 Elo")
     parser.add_argument("--pairs", type=int, default=50, help="Number of paired openings (2 games each)")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--hash", type=int, default=64)
@@ -580,9 +591,15 @@ def main():
     )
     t_start = perf_counter()
 
+    stop_ev = threading.Event()
+
     def run_single(idx, color):
+        if stop_ev.is_set():
+            return idx, color, None
         cand_eng, base_eng = slot_queue.get()
         try:
+            if stop_ev.is_set():
+                return idx, color, None
             g = play_game(
                 cand_eng,
                 base_eng,
@@ -591,7 +608,8 @@ def main():
                 base_ms,
                 inc_ms,
                 opening_idx=idx,
-                record_log=True,
+                record_log=bool(args.pgn),
+                fixed_nodes=args.nodes,
             )
             return idx, color, g
         finally:
@@ -615,6 +633,8 @@ def main():
             futures = [pool.submit(run_single, idx, color) for idx, color in tasks]
             for fut in as_completed(futures):
                 idx, color, g = fut.result()
+                if g is None:
+                    continue
                 done_games += 1
                 games.append(g)
                 wdl[g["score"]] += 1
@@ -631,7 +651,7 @@ def main():
                     done_pairs += 1
                     pair_pts = g0["points"] + g1["points"]
                     penta[int(round(pair_pts * 2))] += 1
-                    ps = pentanomial_stats(penta)
+                    ps = pentanomial_stats(penta, elo0=args.elo0, elo1=args.elo1)
                     elapsed = perf_counter() - t_start
                     cand_nps = int(totals["cand"]["nodes"] / max(0.001, totals["cand"]["time_ms"] / 1000.0))
                     base_nps = int(totals["base"]["nodes"] / max(0.001, totals["base"]["time_ms"] / 1000.0))
@@ -646,8 +666,13 @@ def main():
                             f"TO={timeouts} {elapsed:.1f}s",
                             flush=True,
                         )
-                    # Checkpoint after every completed pair
-                    if args.out:
+                    if args.sprt and done_pairs >= 20 and abs(ps["sprt_llr"]) >= 2.944:
+                        verdict = "H1 ACCEPTED (PASS)" if ps["sprt_llr"] >= 2.944 else "H0 ACCEPTED (FAIL)"
+                        with print_lock:
+                            print(f"SPRT EARLY STOP at {done_pairs} pairs: {verdict} (LLR={ps['sprt_llr']:+.2f})", flush=True)
+                        stop_ev.set()
+                    # Checkpoint every 10 completed pairs
+                    if args.out and done_pairs % 10 == 0:
                         args.out.parent.mkdir(parents=True, exist_ok=True)
                         ck_summary, *_ = _build_summary(
                             cand_meta, base_meta, args.tc, args.hash, n_workers, book_label,
