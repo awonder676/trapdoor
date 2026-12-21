@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icon.svg">
+<title>Trapdoor Chess · Analysis</title>
+<link rel="stylesheet" href="/board.css">
+<script src="/study.js" defer></script>
+<script src="/board.js" defer></script>
+</head>
+<body>
+<svg class="library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="flip" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></symbol>
+ <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+ <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
+ <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3M7 8l5-5 5 5M3 15v5h18v-5"/></symbol>
+ <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+ <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+ <symbol id="end" viewBox="0 0 24 24"><path d="m6 6 6 6-6 6m11-12v12"/></symbol>
+ <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 3v18l15-9z"/></symbol>
+ <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+ <symbol id="engine" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M10 10h4v4h-4z"/></symbol>
+ <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+ <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+ <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+ <symbol id="drop" viewBox="0 0 24 24"><path d="M3 7h18M12 3v16m-5-5 5 5 5-5M3 4v6m18-6v6"/></symbol>
+</svg>
+<header><div class="wrap top">
+ <h1><svg viewBox="0 0 36 40" aria-hidden="true"><path fill="currentColor" d="M0 0h10v10H0zm13 0h10v10H13zm13 0h10v10H26zM0 13h10v10H0zm26 0h10v10H26zM0 26h10v10H0zm26 0h10v10H26z"/><path fill="var(--gold)" d="M13 17h10v10H13zm0 14 5 7 5-7z"/></svg>Trapdoor <span>Chess</span></h1>
+ <div class="timer-inline timer">
+  <svg><use href="#drop"/></svg>
+  <strong id="deadline">Rim drop</strong>
+  <span id="count"></span>
+  <div id="track"></div>
+  <span id="explain" class="sub"></span>
+  <button id="demo" title="Jump to move 12 example">Try move 12</button>
+ </div>
+ <nav>
+  <button id="rules"><svg><use href="#book"/></svg>Rules</button>
+  <button id="load"><svg><use href="#upload"/></svg>Import</button>
+  <button id="new"><svg><use href="#plus"/></svg>New game</button>
+ </nav>
+</div></header>
+<main class="wrap">
+ <section class="play" aria-label="Board">
+  <div class="above">
+   <div id="turn" aria-live="polite">Loading board…</div>
+   <div class="tools">
+    <button id="fen"><svg><use href="#copy"/></svg>Copy FEN</button>
+    <button id="reverse" title="Flip board (F)"><svg><use href="#flip"/></svg>Flip</button>
+   </div>
+  </div>
+  <div class="stage">
+   <div id="meter" aria-hidden="true"><div></div></div>
+   <div class="squares">
+    <div id="board" aria-label="Chess position"></div>
+    <svg id="hint" viewBox="0 0 800 800" aria-hidden="true"><path/></svg>
+    <svg id="drawings" viewBox="0 0 800 800" aria-hidden="true"></svg>
+    <div id="files"></div><div id="ranks"></div>
+   </div>
+  </div>
+ </section>
+ <div id="split" role="separator" aria-orientation="vertical" aria-label="Resize board" tabindex="0"
+      title="Drag to resize the board · double-click to reset"></div>
+ <aside>
+  <section class="history panel">
+   <div class="heading">
+    <div class="tabs" role="tablist" aria-label="Notation, studies, and database">
+     <button id="tabMoves" class="tab active" role="tab" aria-selected="true">Notation</button>
+     <button id="tabStudies" class="tab" role="tab" aria-selected="false">Studies <span id="studyCount"></span></button>
+     <button id="tabDb" class="tab" role="tab" aria-selected="false">Database <span id="dbCount"></span></button>
+    </div>
+    <div class="tools font-tools">
+     <button id="smaller" title="Smaller notation text" aria-label="Smaller move text">A−</button>
+     <button id="bigger" title="Bigger notation text" aria-label="Bigger move text">A+</button>
+    </div>
+    <div class="tools" id="moveTools">
+     <button id="saveStudyBtn" title="Save / overwrite current study (Ctrl+S)">💾 Save</button>
+     <button id="saveAsBtn" title="Save under a new name">Save as…</button>
+     <button id="promoteVar" disabled title="Promote this variation up one level">↑ Promote</button>
+     <button id="makeMain" disabled title="Make this variation the main line">⇑ Main line</button>
+     <button id="deleteLine" disabled title="Delete this variation (or truncate from current move)">✕ Delete</button>
+     <button id="copyMoves" title="Copy standard PGN (works on Lichess &amp; ChessBase)"><svg><use href="#copy"/></svg>Copy PGN</button>
+    </div>
+   </div>
+   <div id="history" class="notation"></div>
+   <div id="studiesPane" hidden></div>
+   <div id="explorer" hidden></div>
+   <div class="anno-bar" id="annoBar">
+    <div class="nags" role="group" aria-label="Move annotations">
+     <button type="button" data-nag="!!">!!</button>
+     <button type="button" data-nag="!">!</button>
+     <button type="button" data-nag="!?">!?</button>
+     <button type="button" data-nag="?!">?!</button>
+     <button type="button" data-nag="?">?</button>
+     <button type="button" data-nag="??">??</button>
+     <span class="sep"></span>
+     <button type="button" data-nag="+-">+-</button>
+     <button type="button" data-nag="±">±</button>
+     <button type="button" data-nag="⩲">⩲</button>
+     <button type="button" data-nag="=">=</button>
+     <button type="button" data-nag="⩱">⩱</button>
+     <button type="button" data-nag="∓">∓</button>
+     <button type="button" data-nag="-+">-+</button>
+    </div>
+    <form id="commentForm" class="comment-row">
+     <input id="commentInput" type="text" placeholder="Add comment to current move… (C)" autocomplete="off">
+     <button type="submit" id="commentSave" title="Save comment">Save</button>
+    </form>
+   </div>
+   <div id="varChooser" class="var-chooser" hidden role="listbox" aria-label="Choose variation (↑/↓ then →)"></div>
+   <div class="nav">
+    <button id="first" title="Start (Home)" aria-label="Start"><svg class="back"><use href="#end"/></svg></button>
+    <button id="prev" title="Previous (←)" aria-label="Previous"><svg class="back"><use href="#next"/></svg></button>
+    <button id="nextMove" title="Next (→)" aria-label="Next"><svg><use href="#next"/></svg></button>
+    <button id="last" title="End (End)" aria-label="End"><svg><use href="#end"/></svg></button>
+   </div>
+  </section>
+
+  <div id="hsplit" role="separator" aria-orientation="horizontal" aria-label="Resize engine panel" tabindex="0"
+       title="Drag to resize engine panel · double-click to reset"></div>
+
+  <section class="analysis panel kibitzer">
+   <div class="kib-bar">
+    <div class="kib-left">
+     <span id="activity" class="led" title="Engine status"></span>
+     <span id="engineName" class="kib-name">Fairy-Stockfish</span>
+     <button id="toggle" aria-label="Pause analysis" title="Pause/Resume"><svg><use href="#pause"/></svg></button>
+     <div class="line-ctrl" title="Number of engine lines">
+      <button id="linesMinus" type="button" aria-label="Fewer lines">−</button>
+      <span id="multipv">3</span>
+      <button id="linesPlus" type="button" aria-label="More lines">+</button>
+     </div>
+     <button id="engineCfg" title="Engine threads &amp; hash"><svg><use href="#gear"/></svg><span id="engineCfgLabel">CPUs</span></button>
+    </div>
+    <div class="kib-right">
+     <select id="mode" aria-label="Mode">
+      <option value="study">Analysis</option>
+      <option value="w">Play White</option>
+      <option value="b">Play Black</option>
+      <option value="watch">Self-play</option>
+     </select>
+     <select id="seconds" aria-label="Search time">
+      <option value="1">1s</option>
+      <option value="3" selected>3s</option>
+      <option value="10">10s</option>
+      <option value="30">30s</option>
+      <option value="60">60s</option>
+      <option id="infinite" value="infinite">∞ Inf</option>
+     </select>
+    </div>
+   </div>
+   <div class="kib-metrics">
+    <span id="topScore" class="kib-box score-box">0.00</span>
+    <span id="depth" class="kib-box">Depth=—</span>
+    <span id="speed" class="kib-box">— kN/s</span>
+    <span id="hashStat" class="kib-box" hidden></span>
+    <button id="best" class="kib-play" disabled title="Play best move">Play</button>
+   </div>
+   <div id="lines" class="kib-lines"></div>
+  </section>
+ </aside>
+</main>
+<dialog id="import">
+ <form id="importForm">
+  <h2>Import position</h2>
+  <label>Position source
+   <select id="practice">
+    <option value="">My FEN or moves</option>
+    <optgroup label="Tournament practice">
+     <option value="e2e4 d7d6 d2d4 e7e5 c2c3 d8d7 d1b3 g8f6 c1g5 b8c6 b1d2 d7g4 g1f3 c8e6 d4d5 e8d7 d5e6 f7e6">Keep an exit open · White 10</option>
+     <option value="e2e4 d7d6 d2d4 e7e5 c2c3 d8d7 d1b3 g8f6 c1g5 b8c6 b1d2 d7g4 g1f3 c8e6 d4d5 e8d7 d5e6 f7e6 f1d3">Trap the king · Black 10</option>
+     <option value="g2g3 d7d5 f1g2 d8d7 d2d4 b8c6 b1c3 b7b6 c1g5 c8b7 e2e4 d5e4 d4d5 f7f5 d5c6 d7c6 g1f3 e4f3 d1f3 c6e6">Answer a queen check · White 11</option>
+     <option value="c2c4 g8f6 b2b4 b7b6 d2d4 c7c6 c1g5 c8b7 d1b3 d8c7 b1c3 e7e5 e1c1 f8b4 c1c2 e8e7 d4e5 c7e5 d1d3 e5g5">Spot a checking sacrifice · White 11</option>
+     <option value="d2d4 e7e5 d4d5 f8b4 b1c3 e5e4 d1d4 b8c6 d5c6 b4c3 d4c3 d7c6 c1e3 c8f5 a1d1 d8d1 e1d1 a8d8 e3d4 d8d4 c3d4 e4e3">Force a draw without check · White 12</option>
+     <option value="d2d4 g8f6 e2e4 d7d5 e4e5 c8f5 b1c3 e8d7 f1b5 c7c6 b5d3 f6e4 d1f3 d8b6 d3e4 f5e4 f3f7 b6d4 c1f4 e4f5 e5e6 f5e6">Drag the king back · White 12</option>
+     <option value="g1f3 c7c5 g2g3 b7b5 d2d3 f7f5 b1c3 c8b7 c1f4 b7f3 e2f3 e8f7 d3d4 d8b6 f1b5 c5d4 d1d3 d4c3 f4e3 b6e6 e1e2 c3b2 b5c4 e6c4 d3c4">Choose a promotion · Black 13</option>
+     <option value="e2e4 d7d5 b1c3 e7e5 f1b5 c8d7 d1e2 f8b4 g1f3 g8f6 e4d5 d8e7 e2c4 a7a6 e1e2 a6b5 d5d6 d7c6 c3d5 e8d7 d6c7 e5e4">Keep the pawn alive · White 12</option>
+     <option value="e2e4 d7d5 b1c3 e7e5 f1b5 c8d7 d1e2 f8b4 g1f3 g8f6 e4d5 d8e7 e2c4 a7a6 e1e2 a6b5 d5d6 d7c6 c3d5 e8d7 d6c7 e5e4 f3e5 d7e6">Catch the king · White 13</option>
+    </optgroup>
+    <optgroup label="Four-piece endings">
+     <option value="fen:8/1K6/8/4k1r1/1N6/8/8/8 w - - 0 13">Only one draw · White</option>
+     <option value="fen:8/4K3/1r6/3k4/6N1/8/8/8 b - - 0 13">Convert the rook · Black</option>
+     <option value="fen:8/8/3N4/8/8/1r6/1k1K4/8 w - - 0 13">Outnumbered · White</option>
+    </optgroup>
+   </select>
+  </label>
+  <p id="practiceHint" hidden>Find your move first. Analysis starts paused so you can check your answer when ready.</p>
+  <div id="customPosition">
+  <label>Starting FEN <span>Optional</span><textarea id="start" rows="3" spellcheck="false" placeholder="Leave blank for the standard start"></textarea></label>
+  <label>Moves <span>SAN or UCI, variations in parentheses</span><textarea id="notation" rows="4" spellcheck="false" placeholder="1. d4 d5 (1... Nf6) 2. Nc3 Nc6"></textarea></label>
+  </div>
+  <p id="issue" role="alert"></p>
+  <footer><button type="button" data-close>Cancel</button><button class="primary">Load position</button></footer>
+ </form>
+</dialog>
+<dialog id="help">
+ <h2>Trapdoor rules</h2>
+ <p>Play ordinary chess until Black completes move 12. At that moment, the 28 amber-edged squares disappear with everything standing on them. A fallen king loses.</p>
+ <p>Continue on b2–g7. You can go backwards through the drop with the arrow keys and play a different line.</p>
+ <h3>Analysis shortcuts</h3>
+ <p>Play any different move to add an inline variation. Click a NAG symbol (<code>!</code>, <code>?</code>, <code>±</code>) or type in the comment bar (shortcut <b>C</b>) to annotate the active move. Use <b>←/→</b> to step, <b>F</b> to flip, and <b>A−/A+</b> to resize notation.</p>
+ <footer><button class="primary" data-close>Got it</button></footer>
+</dialog>
+<dialog id="engineDialog">
+ <form id="engineForm" method="dialog">
+  <h2>Engine settings</h2>
+  <label>Threads <span id="cpuInfo"></span>
+   <div class="slider"><input id="threadsRange" type="range" min="1" max="4" value="4"><input id="threads" type="number" min="1" max="4" value="4"></div>
+  </label>
+  <div class="quick"><button type="button" data-threads="4">4</button><button type="button" data-threads="half">Half</button><button type="button" data-threads="all-1">All but one</button><button type="button" data-threads="all">All</button></div>
+  <label>Hash <span>memory for the search</span>
+   <select id="hash"></select>
+  </label>
+  <p class="note">The engine stays alive between moves so Hash/TT is reused immediately. Changing threads or hash restarts the engine once.</p>
+  <p class="note" id="netInfo"></p>
+  <footer><button type="button" data-close>Cancel</button><button class="primary" id="engineSave">Save</button></footer>
+ </form>
+</dialog>
+<dialog id="saveStudyDialog">
+ <form id="saveStudyForm" method="dialog">
+  <h2>Save study</h2>
+  <label>Study name <span>Saves &amp; overwrites &lt;name&gt;.pgn (Lichess &amp; ChessBase compatible)</span>
+   <input id="studyNameInput" type="text" required placeholder="e.g. e4 e5, d4 d5, Sicilian..." autocomplete="off">
+  </label>
+  <p class="note" id="saveDestNote"></p>
+  <footer>
+   <button type="button" id="pickLocalDirBtn" title="Pick a folder on your PC (e.g. My Studies) so saves always land on your PC even when using Vast.ai">📁 Link PC folder</button>
+   <button type="button" data-close>Cancel</button>
+   <button class="primary" type="submit">Save</button>
+  </footer>
+ </form>
+</dialog>
+<dialog id="promote"><h2>Promote to</h2><div></div></dialog>
+<div id="ctxMenu" class="ctx-menu" hidden role="menu">
+ <button type="button" data-ctx="promoteOne" role="menuitem">↑ Promote variation</button>
+ <button type="button" data-ctx="makeMain" role="menuitem">⇑ Make main line</button>
+ <button type="button" data-ctx="deleteLine" class="danger" role="menuitem">✕ Delete variation</button>
+ <button type="button" data-ctx="deleteAfter" class="danger" role="menuitem">✂ Delete moves after <kbd>]</kbd></button>
+ <div class="ctx-sep"></div>
+ <button type="button" data-ctx="comment" role="menuitem">💬 Add / edit comment <kbd>C</kbd></button>
+</div>
+<div id="toast" role="status"></div>
+</body>
+</html>

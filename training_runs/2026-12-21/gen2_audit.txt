@@ -1,0 +1,45 @@
+=== DATAGEN SHARD AUDIT: 172 file(s), 60,000,000 samples (1831.05 MB) ===
+  Pre-drop (left>0):  26,751,733 (44.6%)
+  Post-drop (left=0): 33,248,267 (55.4%)
+  Unique positions:   53,145,421 (88.58%)
+  WDL (White POV):    W=20,535,016 (34.2%) | D=17,649,022 (29.4%) | L=21,815,962 (36.4%)
+  |score| cp:         mean=248.5, median=213.0, max=2998
+  mean score by WDL:  1-0=+296.9 cp | 1/2=-4.7 cp | 0-1=-307.0 cp
+  top White King sqs: e1:30.0%, e2:16.0%, d2:10.8%, f2:9.9%, e3:5.4%
+  top Black King sqs: e8:31.3%, e7:16.1%, d7:10.3%, f7:9.7%, e6:5.6%
+  left histogram:     0:33248267, 1:1050087, 2:1034553, 3:1112493, 4:1219545, 5:1265139, 6:1338429, 7:1329788, 8:1381885, 9:1372467, 10:1428966, 11:1432662, 12:1489582, 13:1503558, 14:1552618, 15:1590053, 16:1629091, 17:1412126, 18:1189969, 19:951429, 20:663118, 21:396810, 22:270513, 23:136852
+
+--- Sample Decoded Positions ---
+
+Sample #1: stm=W left=16 score=-435cp wdl=0-1 wk=4 bk=60 phase=3
+  8 r n . q k b n r
+  7 . p . . p p p p
+  6 p . . . . . . .
+  5 . . p p . . . .
+  4 . . . P . . b P
+  3 N . . . . . . .
+  2 P P P . P P . .
+  1 R . B Q K B N R
+    a b c d e f g h
+
+Sample #2: stm=W left=0 score=+230cp wdl=1/2 wk=13 bk=44 phase=1
+  8 * * * * * * * *
+  7 * . p . n . p *
+  6 * . . . k . . *
+  5 * B P . p p . *
+  4 * n . . N . . *
+  3 * . . . B . . *
+  2 * P . . . K P *
+  1 * * * * * * * *
+    a b c d e f g h
+
+Sample #3: stm=W left=6 score=+93cp wdl=1/2 wk=4 bk=52 phase=3
+  8 r n . . . . . r
+  7 p b p p k . p p
+  6 . . . . p q . n
+  5 . B . . . . p .
+  4 . b . P P . . .
+  3 . . N Q . N . .
+  2 P P P . . P P P
+  1 R . . . K . . R
+    a b c d e f g h

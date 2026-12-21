@@ -1,0 +1,18 @@
+[06:57:17] === OVERNIGHT NNUE RUN START | CORES=184 WORKERS=184 MATCH_JOBS=180 ===
+[06:57:17] --- GEN 1: Datagen 50M positions (nodes=5000, mode=both) ---
+=== DATAGEN SHARD AUDIT: 184 file(s), 50,000,000 samples (1525.88 MB) ===
+  Pre-drop (left>0):  24,095,493 (48.2%)
+  Post-drop (left=0): 25,904,507 (51.8%)
+  Unique positions:   45,015,269 (90.03%)
+  WDL (White POV):    W=17,899,149 (35.8%) | D=12,779,656 (25.6%) | L=19,321,195 (38.6%)
+  |score| cp:         mean=279.7, median=236.0, max=2970
+  mean score by WDL:  1-0=+292.8 cp | 1/2=-11.9 cp | 0-1=-337.1 cp
+  top White King sqs: e1:31.2%, e2:16.2%, d2:10.9%, f2:10.5%, e3:5.2%
+  top Black King sqs: e8:33.2%, e7:16.3%, d7:10.8%, f7:9.4%, e6:5.2%
+  left histogram:     0:25904507, 1:936429, 2:916147, 3:994555, 4:1080215, 5:1120630, 6:1180048, 7:1181281, 8:1223847, 9:1238701, 10:1269510, 11:1309140, 12:1344182, 13:1378042, 14:1425687, 15:1456171, 16:1505663, 17:1288149, 18:1087076, 19:848095, 20:607159, 21:345135, 22:238760, 23:120871
+
+--- Sample Decoded Positions ---
+
+Sample #1: stm=B left=21 score=+54cp wdl=0-1 wk=4 bk=60 phase=3
+  8 r n b q k b n r
+  7 p p p p p p . p
