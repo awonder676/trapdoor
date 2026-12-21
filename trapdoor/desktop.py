@@ -149,7 +149,7 @@ def main():
         server.hash_mb = HASH_MB
         server.nets = nets
         subtitle = "v10 NNUE  ·  " + ", ".join(Path(p).name for _, p in nets) if nets else "v10  ·  Classical"
-        with board_session(server, binary, identity=identity, db_path=db_path, studies_dir=base_dir / "studies") as url:
+        with board_session(server, binary, identity=identity, db_path=db_path, studies_dir=base_dir / "My Studies") as url:
             if len(server.lookup(None, ())["legal"]) != 20:
                 raise RuntimeError("The engine did not load the starting position.")
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)

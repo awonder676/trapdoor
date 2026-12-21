@@ -548,7 +548,7 @@ $('best').onclick=()=>{
   else if (!studying()&&!engineTurn()) {$('mode').value='study';modeChange();}
   else {paused=false;analyse();}
 };
-$('new').onclick=()=>{paused=false;loadGame('',[]);};
+$('new').onclick=()=>{paused=false; currentStudyName=''; loadGame('',[]);};
 $('demo').onclick=()=>{paused=false;loadGame('',demo,{index:22});};
 async function loadExplorer() {
   explorerRequest?.abort();
@@ -683,6 +683,123 @@ $('tabMoves').onclick = () => setTab('moves');
 $('tabStudies').onclick = () => { setTab('studies'); loadStudies(); };
 $('tabDb').onclick = () => { setTab('db'); loadExplorer(); };
 
+// Direct local-PC folder storage via File System Access API (persisted in IndexedDB).
+// Lets saves land directly in your Windows "My Studies" folder even when analyzing on a remote Vast.ai box.
+let localDirHandle = null;
+function openHandleDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('trapdoor-fs-v1', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('handles');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function loadStoredDirHandle() {
+  if (!window.showDirectoryPicker) return null;
+  try {
+    const db = await openHandleDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('handles', 'readonly');
+      const req = tx.objectStore('handles').get('studiesDir');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch { return null; }
+}
+async function storeDirHandle(handle) {
+  try {
+    const db = await openHandleDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('handles', 'readwrite');
+      tx.objectStore('handles').put(handle, 'studiesDir');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {}
+}
+async function ensureDirPermission(handle, write = true) {
+  if (!handle) return false;
+  const opts = {mode: write ? 'readwrite' : 'read'};
+  if ((await handle.queryPermission(opts)) === 'granted') return true;
+  return (await handle.requestPermission(opts)) === 'granted';
+}
+async function pickLocalFolder() {
+  if (!window.showDirectoryPicker) {
+    toast('Use Chrome or Edge to link a direct PC folder');
+    return null;
+  }
+  try {
+    const h = await window.showDirectoryPicker({id: 'trapdoor-studies', mode: 'readwrite'});
+    localDirHandle = h;
+    await storeDirHandle(h);
+    updateSaveNote();
+    toast('Linked PC folder: ' + h.name);
+    await loadStudies();
+    return h;
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast('Could not link folder: ' + err.message);
+    return null;
+  }
+}
+function cleanFileName(name) {
+  return name.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '').trim().replace(/^[. ]+|[. ]+$/g, '').replace(/\s+/g, ' ').slice(0, 80);
+}
+async function writeLocalStudy(name, rec, pgnDoc) {
+  if (!localDirHandle || !(await ensureDirPermission(localDirHandle, true))) return false;
+  const sid = cleanFileName(name);
+  if (!sid) throw Error('Enter a valid study name.');
+  const pgnHandle = await localDirHandle.getFileHandle(sid + '.pgn', {create: true});
+  const w1 = await pgnHandle.createWritable();
+  await w1.write(pgnDoc);
+  await w1.close();
+  const metaDir = await localDirHandle.getDirectoryHandle('.meta', {create: true});
+  const metaHandle = await metaDir.getFileHandle(sid + '.study.json', {create: true});
+  const w2 = await metaHandle.createWritable();
+  await w2.write(JSON.stringify(rec, null, 2));
+  await w2.close();
+  return true;
+}
+async function listLocalStudies() {
+  if (!localDirHandle || !(await ensureDirPermission(localDirHandle, false))) return null;
+  const out = [];
+  try {
+    const metaDir = await localDirHandle.getDirectoryHandle('.meta');
+    for await (const [fname, handle] of metaDir.entries()) {
+      if (handle.kind !== 'file' || !fname.endsWith('.study.json')) continue;
+      try {
+        const f = await handle.getFile();
+        const meta = JSON.parse(await f.text());
+        const sid = fname.slice(0, -'.study.json'.length);
+        out.push({id: sid, name: meta.name || sid, pgn: meta.pgn || '', updated: meta.updated || Math.floor(f.lastModified / 1000), local: true});
+      } catch {}
+    }
+  } catch {}
+  out.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  return out;
+}
+async function loadLocalStudy(sid) {
+  if (!localDirHandle || !(await ensureDirPermission(localDirHandle, false))) return null;
+  const metaDir = await localDirHandle.getDirectoryHandle('.meta');
+  const h = await metaDir.getFileHandle(sid + '.study.json');
+  return JSON.parse(await (await h.getFile()).text());
+}
+async function deleteLocalStudy(sid) {
+  if (!localDirHandle || !(await ensureDirPermission(localDirHandle, true))) return false;
+  try { await localDirHandle.removeEntry(sid + '.pgn'); } catch {}
+  try {
+    const metaDir = await localDirHandle.getDirectoryHandle('.meta');
+    await metaDir.removeEntry(sid + '.study.json');
+  } catch {}
+  return true;
+}
+
+function updateSaveNote() {
+  const note = $('saveDestNote');
+  if (!note) return;
+  note.textContent = localDirHandle
+    ? 'Saving directly to your PC folder: ' + localDirHandle.name + ' (overwrites same filename)'
+    : 'Tip: click "Link PC folder" to save directly into your Windows "My Studies" folder (even when using Vast.ai).';
+}
 function suggestStudyName() {
   if (currentStudyName) return currentStudyName;
   const firstMoves = study.line.slice(0, 4).map(n => n.san).join(' ');
@@ -690,73 +807,116 @@ function suggestStudyName() {
 }
 function openSaveStudy() {
   $('studyNameInput').value = suggestStudyName();
+  updateSaveNote();
   $('saveStudyDialog').showModal();
   $('studyNameInput').select();
 }
-$('saveStudyBtn').onclick = openSaveStudy;
+async function performSave(name) {
+  const clean = cleanFileName(name);
+  if (!clean) { toast('Enter a valid study name'); return; }
+  const pgn = study.notation(state.start ? ply(state.start) : 0, {pgn: true});
+  const pgnDoc = study.pgnDocument(clean, state.start || '');
+  const rec = {
+    id: clean,
+    name: clean,
+    fen: state.start || '',
+    root: study.root,
+    moves: study.line.map(n => n.move),
+    index: cursor(),
+    pgn,
+    updated: Math.floor(Date.now() / 1000),
+  };
+  let savedLocal = false;
+  if (localDirHandle) {
+    try { savedLocal = await writeLocalStudy(clean, rec, pgnDoc); } catch (err) { toast('PC save error: ' + err.message); }
+  }
+  let serverStudies = null;
+  try {
+    const res = await post('/studies/save', {...rec, pgn_doc: pgnDoc});
+    const data = await res.json();
+    if (!data.error) serverStudies = data.studies || [];
+  } catch {}
+  currentStudyName = clean;
+  if ($('saveStudyDialog').open) $('saveStudyDialog').close();
+  await loadStudies(serverStudies);
+  toast((savedLocal ? 'Saved to PC (' + localDirHandle.name + '/' : 'Saved "') + clean + '.pgn"' + (savedLocal ? ')' : ''));
+}
+$('saveStudyBtn').onclick = () => {
+  if (currentStudyName) performSave(currentStudyName);
+  else openSaveStudy();
+};
+$('saveAsBtn').onclick = openSaveStudy;
+$('pickLocalDirBtn').onclick = pickLocalFolder;
 $('saveStudyForm').onsubmit = async e => {
   e.preventDefault();
-  const name = $('studyNameInput').value.trim();
-  if (!name) return;
-  try {
-    const pgn = study.notation(state.start ? ply(state.start) : 0);
-    const res = await post('/studies/save', {
-      name,
-      fen: state.start,
-      root: study.root,
-      moves: study.line.map(n => n.move),
-      index: cursor(),
-      pgn,
-    });
-    const data = await res.json();
-    if (data.error) throw Error(data.error);
-    currentStudyName = data.name;
-    $('saveStudyDialog').close();
-    renderStudies(data.studies || []);
-    toast('Saved "' + data.name + '" (.pgn + study)');
-  } catch (err) {
-    toast(err.message || 'Could not save study');
-  }
+  await performSave($('studyNameInput').value.trim());
 };
-async function loadStudies() {
+async function loadStudies(fallbackList = null) {
+  const localList = await listLocalStudies();
+  if (localList !== null) {
+    renderStudies(localList, true);
+    return;
+  }
+  if (fallbackList !== null) {
+    renderStudies(fallbackList, false);
+    return;
+  }
   try {
     const r = await fetch('/studies');
     if (!r.ok) return;
     const data = await r.json();
-    renderStudies(data.studies || []);
+    renderStudies(data.studies || [], false);
   } catch {}
 }
 function downloadPgn(name, pgn) {
-  const text = '[Event "' + name + '"]\n[Variant "Trapdoor"]\n\n' + (pgn || '*') + ' *\n';
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
+  const text = `[Event "${name}"]\n[Site "Trapdoor Chess"]\n[Date "${today}"]\n[Round "?"]\n[White "?"]\n[Black "?"]\n[Result "*"]\n\n${pgn || '*'}${pgn ? ' *' : ''}\n`;
   const blob = new Blob([text], {type: 'application/x-chess-pgn'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = name.replace(/[^A-Za-z0-9._ -]+/g, '').trim().replace(/\s+/g, '_') + '.pgn';
+  a.download = cleanFileName(name) + '.pgn';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function renderStudies(list) {
+function renderStudies(list, isLocal = false) {
   $('studyCount').textContent = list.length ? String(list.length) : '';
   const el = $('studiesPane');
   el.replaceChildren();
   const top = document.createElement('div');
   top.className = 'studies-top';
   const info = document.createElement('span');
-  info.textContent = list.length + ' saved stud' + (list.length === 1 ? 'y' : 'ies') + ' (studies/*.pgn)';
+  info.textContent = isLocal
+    ? list.length + ' in PC folder: ' + localDirHandle.name
+    : list.length + ' saved stud' + (list.length === 1 ? 'y' : 'ies') + ' (server)';
+  const btnWrap = document.createElement('div');
+  btnWrap.style.display = 'flex';
+  btnWrap.style.gap = '6px';
+  if (window.showDirectoryPicker) {
+    const linkBtn = document.createElement('button');
+    linkBtn.type = 'button';
+    linkBtn.style.border = '1px solid var(--line)';
+    linkBtn.style.minHeight = '26px';
+    linkBtn.style.padding = '2px 8px';
+    linkBtn.style.fontSize = '12px';
+    linkBtn.textContent = localDirHandle ? '📁 Change PC folder' : '📁 Link PC folder';
+    linkBtn.onclick = pickLocalFolder;
+    btnWrap.append(linkBtn);
+  }
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
   addBtn.className = 'primary';
   addBtn.style.minHeight = '26px';
   addBtn.style.padding = '3px 10px';
   addBtn.style.fontSize = '12px';
-  addBtn.textContent = '+ Save current';
+  addBtn.textContent = '+ Save as…';
   addBtn.onclick = openSaveStudy;
-  top.append(info, addBtn);
+  btnWrap.append(addBtn);
+  top.append(info, btnWrap);
   el.append(top);
   if (!list.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = 'No saved studies yet. Click "Save" (or Ctrl+S) to save lines like "e4 e5" or "d4 d5" as PGN files.';
+    empty.textContent = 'No saved studies yet. Click "Link PC folder" (pick My Studies) then press Ctrl+S to save Lichess/ChessBase-compatible .pgn files directly on your PC.';
     el.append(empty);
     return;
   }
@@ -768,20 +928,19 @@ function renderStudies(list) {
     open.className = 'study-open';
     const title = document.createElement('span');
     title.className = 'study-title';
-    title.textContent = s.name;
+    title.textContent = s.name + '.pgn';
     const prev = document.createElement('span');
     prev.className = 'study-preview';
     prev.textContent = s.pgn || '(empty)';
     open.append(title, prev);
     open.onclick = async () => {
       try {
-        const res = await post('/studies/load', {id: s.id});
-        const data = await res.json();
-        if (data.error) throw Error(data.error);
+        const data = s.local ? await loadLocalStudy(s.id) : await (await post('/studies/load', {id: s.id})).json();
+        if (!data || data.error) throw Error(data?.error || 'Could not load study');
         currentStudyName = data.name || s.name;
         setTab('moves');
         await loadGame(data.fen || '', data.moves || [], {index: data.index ?? (data.moves || []).length, root: data.root});
-        toast('Loaded "' + currentStudyName + '"');
+        toast('Loaded "' + currentStudyName + '.pgn"');
       } catch (err) { toast(err.message || 'Could not load study'); }
     };
     const acts = document.createElement('div');
@@ -789,7 +948,7 @@ function renderStudies(list) {
     const dl = document.createElement('button');
     dl.type = 'button';
     dl.textContent = '.pgn';
-    dl.title = 'Download PGN file';
+    dl.title = 'Download standard PGN';
     dl.onclick = () => downloadPgn(s.name, s.pgn);
     const del = document.createElement('button');
     del.type = 'button';
@@ -798,11 +957,11 @@ function renderStudies(list) {
     del.title = 'Delete study';
     del.onclick = async () => {
       try {
-        const res = await post('/studies/delete', {id: s.id});
-        const data = await res.json();
-        if (data.error) throw Error(data.error);
-        renderStudies(data.studies || []);
-        toast('Deleted "' + s.name + '"');
+        if (s.local) await deleteLocalStudy(s.id);
+        try { await post('/studies/delete', {id: s.id}); } catch {}
+        if (currentStudyName === s.name) currentStudyName = '';
+        await loadStudies();
+        toast('Deleted "' + s.name + '.pgn"');
       } catch (err) { toast(err.message || 'Could not delete study'); }
     };
     acts.append(dl, del);
@@ -817,7 +976,7 @@ $('nextMove').onclick=()=>go(cursor()+1);
 $('last').onclick=()=>go(study.line.length);
 $('reverse').onclick=()=>{flipped=!flipped;drawBoard();};
 $('fen').onclick=()=>copy(state.fen);
-$('copyMoves').onclick=()=>copy(study.notation(state.start?ply(state.start):0));
+$('copyMoves').onclick=()=>copy(study.pgnDocument(currentStudyName || 'Trapdoor Study', state.start || ''));
 $('promoteVar').onclick=()=>{
   if (!study.promoteOne(cursor())) return;
   saveStudy();
@@ -909,7 +1068,10 @@ $('importForm').onsubmit=async e=>{
 document.addEventListener('keydown',e=>{
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='s') {
     e.preventDefault();
-    if (state) openSaveStudy();
+    if (state) {
+      if (currentStudyName) performSave(currentStudyName);
+      else openSaveStudy();
+    }
     return;
   }
   if (!state || document.querySelector('dialog[open]') || e.target.tagName==='SELECT' || e.target.tagName==='INPUT'
@@ -1048,6 +1210,7 @@ async function loadConfig() {
 
 async function init() {
   await loadConfig();
+  localDirHandle = await loadStoredDirHandle();
   loadStudies();
   let saved;
   try {saved=JSON.parse(localStorage.getItem(storage));} catch {}

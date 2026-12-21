@@ -110,7 +110,9 @@ class Study {
 
   // Each alternative starts at the same ply as the move it replaces.
   // A free promotion and the following action share a turn.
-  notation(initialPly) {
+  notation(initialPly, {pgn=false}={}) {
+    const nagMap={'!':'$1','?':'$2','!!':'$3','??':'$4','!?':'$5','?!':'$6',
+      '=':'$10','⩲':'$14','⩱':'$15','±':'$16','∓':'$17','+-':'$18','-+':'$19'};
     function line(first, alternatives, ply) {
       const parts=[];
       let number=true;
@@ -118,16 +120,42 @@ class Study {
         if (number) {
           parts.push(Math.floor(ply/2)+1+(ply%2 ? '...' : '.'));
         }
-        parts.push(node.san + (node.nag || ''));
+        if (pgn && Study.free(node.move)) {
+          parts.push('{Trapdoor free promotion: ' + node.san + '}');
+        } else {
+          parts.push(node.san);
+        }
+        if (node.nag) {
+          parts.push(pgn ? (nagMap[node.nag] || '') : node.nag);
+        }
         if (node.comment) parts.push('{' + node.comment.replace(/[{}]/g, '') + '}');
         for (const alt of alternatives) parts.push('('+line(alt,[],ply)+')');
         if (!Study.free(node.move)) ++ply;
         number=alternatives.length>0 || Boolean(node.comment) || (!Study.free(node.move) && ply%2===0);
         alternatives=node.children.slice(1);
       }
-      return parts.join(' ');
+      return parts.filter(Boolean).join(' ');
     }
     return line(this.root.children[0],this.root.children.slice(1),initialPly);
+  }
+
+  pgnDocument(name, startFen='') {
+    const initialPly = startFen ? (Number(startFen.split(' ')[5]) - 1) * 2 + (startFen.split(' ')[1] === 'b') : 0;
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
+    const headers = [
+      `[Event "${(name || 'Trapdoor Study').replace(/"/g, "'")}"]`,
+      '[Site "Trapdoor Chess"]',
+      `[Date "${today}"]`,
+      '[Round "?"]',
+      '[White "?"]',
+      '[Black "?"]',
+      '[Result "*"]',
+    ];
+    if (startFen) {
+      headers.push('[SetUp "1"]', `[FEN "${startFen}"]`);
+    }
+    const movetext = this.notation(initialPly, {pgn: true}) || '*';
+    return headers.join('\n') + '\n\n' + movetext + (movetext === '*' ? '\n' : ' *\n');
   }
 
   // Parse movetext into paths, main line first. The board validates every

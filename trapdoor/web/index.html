@@ -76,11 +76,12 @@
      <button id="bigger" title="Bigger notation text" aria-label="Bigger move text">A+</button>
     </div>
     <div class="tools" id="moveTools">
-     <button id="saveStudyBtn" title="Save study to PGN database (Ctrl+S)">💾 Save</button>
+     <button id="saveStudyBtn" title="Save / overwrite current study (Ctrl+S)">💾 Save</button>
+     <button id="saveAsBtn" title="Save under a new name">Save as…</button>
      <button id="promoteVar" disabled title="Promote this variation up one level">↑ Promote</button>
      <button id="makeMain" disabled title="Make this variation the main line">⇑ Main line</button>
      <button id="deleteLine" disabled title="Delete this variation (or truncate from current move)">✕ Delete</button>
-     <button id="copyMoves" title="Copy PGN with variations and comments"><svg><use href="#copy"/></svg>Copy</button>
+     <button id="copyMoves" title="Copy standard PGN (works on Lichess &amp; ChessBase)"><svg><use href="#copy"/></svg>Copy PGN</button>
     </div>
    </div>
    <div id="history" class="notation"></div>
@@ -219,10 +220,15 @@
 <dialog id="saveStudyDialog">
  <form id="saveStudyForm" method="dialog">
   <h2>Save study</h2>
-  <label>Study name <span>Saved as .pgn + full variation tree in studies/</span>
+  <label>Study name <span>Saves &amp; overwrites &lt;name&gt;.pgn (Lichess &amp; ChessBase compatible)</span>
    <input id="studyNameInput" type="text" required placeholder="e.g. e4 e5, d4 d5, Sicilian..." autocomplete="off">
   </label>
-  <footer><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save study</button></footer>
+  <p class="note" id="saveDestNote"></p>
+  <footer>
+   <button type="button" id="pickLocalDirBtn" title="Pick a folder on your PC (e.g. My Studies) so saves always land on your PC even when using Vast.ai">📁 Link PC folder</button>
+   <button type="button" data-close>Cancel</button>
+   <button class="primary" type="submit">Save</button>
+  </footer>
  </form>
 </dialog>
 <dialog id="promote"><h2>Promote to</h2><div></div></dialog>

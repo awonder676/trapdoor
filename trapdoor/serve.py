@@ -23,7 +23,8 @@ from engine import BINARY, Engine, MOVE, pinned_engine
 from game_db import query_position
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "results" / "trapdoor_games.db"
-DEFAULT_STUDIES = Path(__file__).resolve().parents[1] / "studies"
+_TOP_STUDIES = Path(__file__).resolve().parents[2] / "My Studies"
+DEFAULT_STUDIES = _TOP_STUDIES if _TOP_STUDIES.is_dir() else (Path(__file__).resolve().parents[1] / "studies")
 FALLBACK_ENGINE = Path(__file__).resolve().parents[1] / "rr_bins" / "v0_stage1c.exe"
 
 WEB = Path(__file__).with_name("web")
@@ -279,23 +280,36 @@ def stop_on_disconnect(connection, engine, stop_flag=None):
 
 
 def _study_id(name):
-    slug = re.sub(r"[^A-Za-z0-9._ -]+", "", name.strip()).strip(" .")
-    slug = re.sub(r"\s+", "_", slug)[:80]
+    # Clean human-readable filename (e.g. "e4 e5") safe on Windows/macOS/Linux; same name always overwrites.
+    slug = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", name.strip()).strip(" .")
+    slug = re.sub(r"\s+", " ", slug)[:80]
     if not slug:
         raise ValueError("Enter a valid study name.")
     return slug
 
 
+def _study_meta_dir(studies_dir):
+    return Path(studies_dir) / ".meta"
+
+
 def list_studies(studies_dir):
-    if not studies_dir or not Path(studies_dir).is_dir():
+    sdir = Path(studies_dir) if studies_dir else None
+    if not sdir or not sdir.is_dir():
         return []
     out = []
-    for f in sorted(Path(studies_dir).glob("*.study.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    seen = set()
+    # Support both new .meta/*.study.json and legacy *.study.json in root
+    candidates = list(_study_meta_dir(sdir).glob("*.study.json")) + list(sdir.glob("*.study.json"))
+    for f in sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True):
+        sid = f.name[:-len(".study.json")]
+        if sid in seen:
+            continue
+        seen.add(sid)
         try:
             meta = json.loads(f.read_text(encoding="utf-8"))
             out.append(dict(
-                id=f.name[:-len(".study.json")],
-                name=meta.get("name", f.stem),
+                id=sid,
+                name=meta.get("name", sid),
                 pgn=meta.get("pgn", ""),
                 updated=meta.get("updated", int(f.stat().st_mtime)),
             ))
@@ -363,7 +377,24 @@ class Handler(BaseHTTPRequestHandler):
                     name = str(data.get("name", "")).strip()
                     sid = _study_id(name)
                     sdir.mkdir(parents=True, exist_ok=True)
+                    mdir = _study_meta_dir(sdir)
+                    mdir.mkdir(parents=True, exist_ok=True)
                     pgn_text = str(data.get("pgn", ""))
+                    pgn_doc = str(data.get("pgn_doc", "")).strip()
+                    if not pgn_doc:
+                        today = time.strftime("%Y.%m.%d")
+                        hdrs = [
+                            f'[Event "{name}"]',
+                            '[Site "Trapdoor Chess"]',
+                            f'[Date "{today}"]',
+                            '[Round "?"]',
+                            '[White "?"]',
+                            '[Black "?"]',
+                            '[Result "*"]',
+                        ]
+                        if data.get("fen"):
+                            hdrs += ['[SetUp "1"]', f'[FEN "{data["fen"]}"]']
+                        pgn_doc = "\n".join(hdrs) + "\n\n" + (pgn_text or "*") + ("" if not pgn_text else " *") + "\n"
                     rec = dict(
                         id=sid,
                         name=name,
@@ -374,23 +405,24 @@ class Handler(BaseHTTPRequestHandler):
                         pgn=pgn_text,
                         updated=int(time.time()),
                     )
-                    (sdir / f"{sid}.study.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
-                    pgn_doc = f'[Event "{name}"]\n[Variant "Trapdoor"]\n'
-                    if rec["fen"]:
-                        pgn_doc += f'[FEN "{rec["fen"]}"]\n'
-                    pgn_doc += f'\n{pgn_text or "*"} *\n'
-                    (sdir / f"{sid}.pgn").write_text(pgn_doc, encoding="utf-8")
+                    (mdir / f"{sid}.study.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
+                    (sdir / f"{sid}.pgn").write_text(pgn_doc + ("\n" if not pgn_doc.endswith("\n") else ""), encoding="utf-8")
+                    # Remove any legacy root .study.json with same id
+                    legacy = sdir / f"{sid}.study.json"
+                    if legacy.is_file():
+                        legacy.unlink()
                     return self.emit(dict(ok=True, id=sid, name=name, studies=list_studies(sdir)))
                 if self.path == "/studies/load":
                     sid = _study_id(str(data.get("id", "")))
-                    fp = sdir / f"{sid}.study.json"
+                    fp = _study_meta_dir(sdir) / f"{sid}.study.json"
+                    if not fp.is_file():
+                        fp = sdir / f"{sid}.study.json"
                     if not fp.is_file():
                         raise ValueError("Study not found.")
                     return self.emit(json.loads(fp.read_text(encoding="utf-8")))
                 if self.path == "/studies/delete":
                     sid = _study_id(str(data.get("id", "")))
-                    for ext in (".study.json", ".pgn"):
-                        fp = sdir / f"{sid}{ext}"
+                    for fp in (_study_meta_dir(sdir) / f"{sid}.study.json", sdir / f"{sid}.study.json", sdir / f"{sid}.pgn"):
                         if fp.is_file():
                             fp.unlink()
                     return self.emit(dict(ok=True, studies=list_studies(sdir)))
