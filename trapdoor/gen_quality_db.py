@@ -334,20 +334,20 @@ def play_one_game(eng, seed_moves, rng, args, engine_label):
             else:
                 win_streak_w = 0
                 win_streak_b = 0
-                if plies >= 70 and abs(cp_w) <= args.adj_draw_cp:
+                if plies >= args.adj_draw_min_ply and abs(cp_w) <= args.adj_draw_cp:
                     draw_streak += 1
                 else:
                     draw_streak = 0
 
-            if win_streak_w >= 4:
+            if win_streak_w >= args.adj_win_plies:
                 result = "1-0"
                 reason = "adjudicated_win"
                 break
-            if win_streak_b >= 4:
+            if win_streak_b >= args.adj_win_plies:
                 result = "0-1"
                 reason = "adjudicated_win"
                 break
-            if draw_streak >= 10:
+            if draw_streak >= args.adj_draw_plies:
                 result = "1/2-1/2"
                 reason = "adjudicated_draw"
                 break
@@ -608,8 +608,11 @@ def main():
     parser.add_argument("--temp-late", type=float, default=22.0, help="Softmax temperature (cp) for plies 8-19 (Moves 5-10)")
     parser.add_argument("--seed-ratio", type=float, default=0.5, help="Fraction of games starting from weighted opening seeds")
     parser.add_argument("--seeds-file", type=Path, help="Optional JSON seeds file from --extract-seeds")
-    parser.add_argument("--adj-win-cp", type=int, default=600, help="Post-drop win adjudication threshold (4 plies)")
-    parser.add_argument("--adj-draw-cp", type=int, default=10, help="Post-drop draw adjudication threshold (10 plies >= ply 70)")
+    parser.add_argument("--adj-win-cp", type=int, default=400, help="Post-drop win adjudication threshold (cp)")
+    parser.add_argument("--adj-win-plies", type=int, default=5, help="Consecutive plies >= adj-win-cp to adjudicate win")
+    parser.add_argument("--adj-draw-cp", type=int, default=10, help="Post-drop draw adjudication threshold (cp)")
+    parser.add_argument("--adj-draw-plies", type=int, default=10, help="Consecutive plies <= adj-draw-cp to adjudicate draw (10 = 5 full moves)")
+    parser.add_argument("--adj-draw-min-ply", type=int, default=50, help="Minimum ply for draw adjudication (50 = move 25)")
     parser.add_argument("--max-plies", type=int, default=240)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--event", type=str, default="Trapdoor Quality DB")
